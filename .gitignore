@@ -1,0 +1,5 @@
+archive.zip
+data_set.zip
+twitch_db/data_set/*
+twitch_db/jigsaw-toxic.csv
+.DS_Store
