@@ -53,7 +53,7 @@ services:
     environment:
       - BOOTSTRAP_SERVERS=kafka:19092
       - PRODUCER_ID=1
-      - TOPIC=twitch_chat_raw
+      - TOPIC=twitchchat_events
     depends_on: [kafka]
     networks: [bigdata_net]
 
@@ -62,7 +62,7 @@ services:
     environment:
       - BOOTSTRAP_SERVERS=kafka:19092
       - PRODUCER_ID=2
-      - TOPIC=twitch_chat_raw
+      - TOPIC=twitchchat_events
     depends_on: [kafka]
     networks: [bigdata_net]
 
@@ -71,7 +71,7 @@ services:
     environment:
       - BOOTSTRAP_SERVERS=kafka:19092
       - PRODUCER_ID=3
-      - TOPIC=twitch_chat_raw
+      - TOPIC=twitchchat_events
     depends_on: [kafka]
     networks: [bigdata_net]
 
@@ -144,7 +144,7 @@ services:
       /opt/spark/bin/spark-submit
       --master spark://spark-master:7077
       --conf spark.jars.ivy=/tmp/ivy
-      --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.kafka:kafka-clients:3.5.1
+      --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.kafka:kafka-clients:3.5.1,com.mysql:mysql-connector-j:8.3.0
       /opt/spark-apps/stream_job_1.py
       "
     networks: [bigdata_net]
