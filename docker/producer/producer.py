@@ -27,12 +27,13 @@ import pymysql
 from kafka import KafkaProducer
 
 
-def load_checkpoint(path: str) -> Optional[Tuple[str, int, int, int]]:
+def load_checkpoint(path: str) -> Optional[Tuple[int, str, int, int, int]]:
     if not path or not os.path.exists(path):
         return None
     with open(path, "r", encoding="utf-8") as f:
         obj = json.load(f)
     return (
+        int(obj.get("last_start_ts", 0)),
         obj.get("last_stream_hash") or "",
         int(obj.get("last_segment_no", 0)),
         int(obj.get("last_offset_ms", 0)),
@@ -42,6 +43,7 @@ def load_checkpoint(path: str) -> Optional[Tuple[str, int, int, int]]:
 
 def save_checkpoint(
     path: str,
+    last_start_ts: int,
     last_stream_hash: str,
     last_segment_no: int,
     last_offset_ms: int,
@@ -53,6 +55,7 @@ def save_checkpoint(
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(
             {
+                "last_start_ts": last_start_ts,
                 "last_stream_hash": last_stream_hash,
                 "last_segment_no": last_segment_no,
                 "last_offset_ms": last_offset_ms,
@@ -106,6 +109,9 @@ def main():
         "--checkpoint",
         default=os.getenv("CHECKPOINT", "/tmp/twitchchat_producer_checkpoint.json"),
     )
+    p.add_argument(
+        "--meta-table", default=os.getenv("META_TABLE", "segment_meta_static")
+    )
 
     # ===== 回放（可选）：按事件时间差 sleep，speedup>1 表示加速 =====
     p.add_argument(
@@ -125,6 +131,14 @@ def main():
     )
     p.add_argument(
         "--num-producers", type=int, default=int(os.getenv("NUM_PRODUCERS", "3"))
+    )
+    p.add_argument(
+        "--max-rooms", type=int, default=int(os.getenv("MAX_ROOMS", "9"))
+    )
+    p.add_argument(
+        "--rooms-per-producer",
+        type=int,
+        default=int(os.getenv("ROOMS_PER_PRODUCER", "3")),
     )
     args = p.parse_args()
 
@@ -155,41 +169,108 @@ def main():
 
     ckpt = load_checkpoint(args.checkpoint)
     if ckpt is None:
-        last_stream_hash, last_segment_no, last_offset_ms, last_msg_seq = "", 0, 0, 0
+        last_start_ts, last_stream_hash, last_segment_no, last_offset_ms, last_msg_seq = (
+            0,
+            "",
+            0,
+            0,
+            0,
+        )
     else:
-        last_stream_hash, last_segment_no, last_offset_ms, last_msg_seq = ckpt
+        last_start_ts, last_stream_hash, last_segment_no, last_offset_ms, last_msg_seq = (
+            ckpt
+        )
+
+    meta_sql = f"""
+    SELECT
+        `{args.col_stream}` AS stream_hash,
+        MIN(UNIX_TIMESTAMP(stream_start_date_utc)) AS stream_start_ts
+    FROM `{args.meta_table}`
+    GROUP BY `{args.col_stream}`
+    ORDER BY stream_start_ts ASC
+    LIMIT %s
+    """
+
+    with conn.cursor() as cur:
+        cur.execute(meta_sql, (max(args.max_rooms, 1),))
+        stream_rows = cur.fetchall()
+
+    stream_rows = [
+        r for r in stream_rows if r.get("stream_hash") and r.get("stream_start_ts")
+    ]
+    if not stream_rows:
+        print("[producer] no streams found in meta table, exiting.")
+        return
+
+    rooms_per_producer = max(args.rooms_per_producer, 1)
+    producer_index = max(args.producer_id - 1, 0)
+    start_idx = producer_index * rooms_per_producer
+    end_idx = start_idx + rooms_per_producer
+    assigned_streams = stream_rows[start_idx:end_idx]
+    if not assigned_streams:
+        print(
+            f"[producer] no streams assigned for producer {args.producer_id}, exiting."
+        )
+        return
+
+    assigned_stream_hashes = [r["stream_hash"] for r in assigned_streams]
+    min_start_ts = min(r["stream_start_ts"] for r in stream_rows)
+    max_start_ts = max(r["stream_start_ts"] for r in stream_rows)
+    start_span = max(max_start_ts - min_start_ts, 0)
+
+    sim_zero = time.time()
+    stream_sim_start: Dict[str, float] = {}
+    for r in assigned_streams:
+        stream_hash = r["stream_hash"]
+        start_ts = r["stream_start_ts"]
+        ratio = 0.0 if start_span == 0 else (start_ts - min_start_ts) / start_span
+        mapped_delay = ratio * 3600.0
+        stream_sim_start[stream_hash] = sim_zero + mapped_delay
 
     sql = f"""
     SELECT
-        `{args.col_stream}`  AS stream_hash,
-        `{args.col_segment}` AS segment_no,
-        `{args.col_offset}`  AS offset_ms,
-        `{args.col_seq}`     AS msg_seq,
-        `{args.col_user}`    AS user_id,
-        `{args.col_text}`    AS text
-    FROM `{args.mysql-table if False else args.mysql_table}`  -- 防止某些编辑器误替换
+        c.`{args.col_stream}`  AS stream_hash,
+        c.`{args.col_segment}` AS segment_no,
+        c.`{args.col_offset}`  AS offset_ms,
+        c.`{args.col_seq}`     AS msg_seq,
+        c.`{args.col_user}`    AS user_id,
+        c.`{args.col_text}`    AS text,
+        m.stream_start_ts      AS stream_start_ts
+    FROM `{args.mysql-table if False else args.mysql_table}` c
+    JOIN (
+        SELECT
+            `{args.col_stream}` AS stream_hash,
+            MIN(UNIX_TIMESTAMP(stream_start_date_utc)) AS stream_start_ts
+        FROM `{args.meta_table}`
+        GROUP BY `{args.col_stream}`
+    ) m ON m.stream_hash = c.`{args.col_stream}`
     WHERE
-        (`{args.col_stream}`, `{args.col_segment}`, `{args.col_offset}`, `{args.col_seq}`)
-          > (%s, %s, %s, %s)
+        c.`{args.col_stream}` IN ({",".join(["%s"] * len(assigned_stream_hashes))})
         AND (
-          MOD(
-            CRC32(CONCAT(`{args.col_stream}`, '#', `{args.col_segment}`, '#', `{args.col_seq}`)),
-            %s
-          ) = %s
-        )
-    ORDER BY `{args.col_stream}` ASC, `{args.col_segment}` ASC, `{args.col_offset}` ASC, `{args.col_seq}` ASC
+            m.stream_start_ts,
+            c.`{args.col_stream}`,
+            c.`{args.col_segment}`,
+            c.`{args.col_offset}`,
+            c.`{args.col_seq}`
+        ) > (%s, %s, %s, %s, %s)
+    ORDER BY
+        m.stream_start_ts ASC,
+        c.`{args.col_stream}` ASC,
+        c.`{args.col_segment}` ASC,
+        c.`{args.col_offset}` ASC,
+        c.`{args.col_seq}` ASC
     LIMIT %s
     """
 
     print(
         f"[producer] mysql={args.mysql_user}@{args.mysql_host}:{args.mysql_port}/"
         f"{args.mysql_db}.{args.mysql_table} -> kafka={args.kafka_bootstrap} topic={args.kafka_topic} "
-        f"start_from=({last_stream_hash},{last_segment_no},{last_offset_ms},{last_msg_seq}) "
+        f"rooms={len(assigned_stream_hashes)} start_from=({last_start_ts},"
+        f"{last_stream_hash},{last_segment_no},{last_offset_ms},{last_msg_seq}) "
         f"replay={args.replay} speedup={args.speedup} "
         f"producer_id={args.producer_id}/{args.num_producers}"
     )
 
-    prev_offset_ms: Optional[int] = None
     sent_total = 0
     sent_since_flush = 0
 
@@ -199,12 +280,12 @@ def main():
                 cur.execute(
                     sql,
                     (
+                        *assigned_stream_hashes,
+                        last_start_ts,
                         last_stream_hash,
                         last_segment_no,
                         last_offset_ms,
                         last_msg_seq,
-                        max(args.num_producers, 1),
-                        max(args.producer_id - 1, 0),
                         args.batch_size,
                     ),
                 )
@@ -221,17 +302,24 @@ def main():
                 segment_no = int(r.get("segment_no") or 0)
                 offset_ms = int(r.get("offset_ms") or 0)
                 msg_seq = int(r.get("msg_seq") or 0)
+                stream_start_ts = int(r.get("stream_start_ts") or 0)
 
                 # 回放节奏（可选）：按 offset_ms
-                if args.replay and prev_offset_ms is not None:
-                    delta_s = (offset_ms - prev_offset_ms) / 1000.0
-                    if delta_s > 0:
-                        sleep_s = min(
-                            delta_s / max(args.speedup, 1e-9), max(args.max_sleep, 0.0)
+                if args.replay:
+                    sim_start = stream_sim_start.get(stream_hash)
+                    if sim_start is not None:
+                        target_time = sim_start + (
+                            offset_ms / 1000.0 / max(args.speedup, 1e-9)
                         )
-                        if sleep_s > 0:
-                            time.sleep(sleep_s)
-                prev_offset_ms = offset_ms
+                        while True:
+                            now = time.time()
+                            if now >= target_time:
+                                break
+                            sleep_s = target_time - now
+                            if args.max_sleep > 0:
+                                sleep_s = min(sleep_s, args.max_sleep)
+                            if sleep_s > 0:
+                                time.sleep(sleep_s)
 
                 room_id = stream_hash
 
@@ -245,7 +333,8 @@ def main():
 
                 producer.send(args.kafka_topic, key=room_id, value=payload)
 
-                # 更新断点（以 (stream_hash, segment_no, offset_ms, msg_seq) 单调推进）
+                # 更新断点（以 (stream_start_ts, stream_hash, segment_no, offset_ms, msg_seq) 单调推进）
+                last_start_ts = stream_start_ts
                 last_stream_hash = stream_hash
                 last_segment_no = segment_no
                 last_offset_ms = offset_ms
@@ -258,13 +347,14 @@ def main():
                     producer.flush(timeout=30)
                     save_checkpoint(
                         args.checkpoint,
+                        last_start_ts,
                         last_stream_hash,
                         last_segment_no,
                         last_offset_ms,
                         last_msg_seq,
                     )
                     print(
-                        f"[producer] sent={sent_total} ckpt=({last_stream_hash},{last_segment_no},{last_offset_ms},{last_msg_seq})"
+                        f"[producer] sent={sent_total} ckpt=({last_start_ts},{last_stream_hash},{last_segment_no},{last_offset_ms},{last_msg_seq})"
                     )
                     sent_since_flush = 0
 
@@ -272,6 +362,7 @@ def main():
             producer.flush(timeout=30)
             save_checkpoint(
                 args.checkpoint,
+                last_start_ts,
                 last_stream_hash,
                 last_segment_no,
                 last_offset_ms,
@@ -287,6 +378,7 @@ def main():
         try:
             save_checkpoint(
                 args.checkpoint,
+                last_start_ts,
                 last_stream_hash,
                 last_segment_no,
                 last_offset_ms,
