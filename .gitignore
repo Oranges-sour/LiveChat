@@ -2,4 +2,6 @@ archive.zip
 data_set.zip
 twitch_db/data_set/*
 twitch_db/jigsaw-toxic.csv
+twitch_db/*.joblib
 .DS_Store
+docker/logs*

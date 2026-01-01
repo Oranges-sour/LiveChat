@@ -7,5 +7,11 @@
 -- WHERE y > 0.1
 -- LIMIT 10;
 
-SELECT COUNT(*) AS count
-FROM toxic_text_static;
+-- SELECT COUNT(*) AS count
+-- FROM toxic_text_static
+-- GROUP BY y < 0.1;
+
+SELECT *
+FROM chat_message_static
+WHERE message LIKE '%lol%'
+LIMIT 10;

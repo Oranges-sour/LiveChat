@@ -1,12 +1,10 @@
--- 进入你要操作的库
 USE twitch_chat;
 
--- 1) 导入专用用户：仅用于一次性导入（INSERT + SELECT）
+-- 1) 导入专用用户：仅用于一次性导入（INSERT + SELECT + UPDATE）
 CREATE USER IF NOT EXISTS 'twitch_ingest'@'localhost'
 IDENTIFIED BY '123456!';
 
-GRANT SELECT, INSERT,UPDATE ON twitch_chat.chat_message_static TO 'twitch_ingest'@'localhost';
-GRANT SELECT, INSERT,UPDATE ON twitch_chat.segment_meta_static TO 'twitch_ingest'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON twitch_chat.* TO 'twitch_ingest'@'localhost';
 
 FLUSH PRIVILEGES;
 
