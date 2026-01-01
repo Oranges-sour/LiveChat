@@ -71,6 +71,20 @@ def fetch_rooms(limit: int = 50) -> List[str]:
     return [r["room_id"] for r in rows]
 
 
+def fetch_all_rooms_totals(limit: int = 100) -> List[Dict[str, Any]]:
+    sql = f"""
+        SELECT room_id, SUM(msg_cnt_10m) AS total_msg_cnt
+        FROM `{DB_TABLE}`
+        GROUP BY room_id
+        ORDER BY total_msg_cnt DESC
+        LIMIT %s
+    """
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, (limit,))
+            return cur.fetchall()
+
+
 @app.route("/")
 def index() -> Response:
     html = """
@@ -186,11 +200,21 @@ def index() -> Response:
       <canvas id="seriesChart" height="260"></canvas>
     </div>
   </section>
+  <section class="grid">
+    <div class="card">
+      <h2>总弹幕 Top 房间</h2>
+      <canvas id="totalChart" height="260"></canvas>
+      <div class="meta">
+        <span>按历史累计排序</span>
+      </div>
+    </div>
+  </section>
 
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script>
     const topCtx = document.getElementById('topChart').getContext('2d');
     const seriesCtx = document.getElementById('seriesChart').getContext('2d');
+    const totalCtx = document.getElementById('totalChart').getContext('2d');
     const windowTimeEl = document.getElementById('windowTime');
     const roomSelect = document.getElementById('roomSelect');
 
@@ -210,6 +234,19 @@ def index() -> Response:
     const seriesChart = new Chart(seriesCtx, {
       type: 'line',
       data: { labels: [], datasets: [{ label: '10 分钟弹幕数', data: [], borderColor: '#4bd6c2', backgroundColor: 'rgba(75,214,194,0.15)', fill: true, tension: 0.3 }] },
+      options: {
+        responsive: true,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { color: '#9aa4b2' } },
+          y: { ticks: { color: '#9aa4b2' }, grid: { color: 'rgba(255,255,255,0.08)' } }
+        }
+      }
+    });
+
+    const totalChart = new Chart(totalCtx, {
+      type: 'bar',
+      data: { labels: [], datasets: [{ label: '累计弹幕数', data: [], backgroundColor: '#7bdff6' }] },
       options: {
         responsive: true,
         plugins: { legend: { display: false } },
@@ -260,12 +297,20 @@ def index() -> Response:
       seriesChart.update();
     }
 
+    async function refreshTotals() {
+      const data = await fetchJSON('/api/all_rooms_totals');
+      totalChart.data.labels = data.items.map(x => x.room_id);
+      totalChart.data.datasets[0].data = data.items.map(x => x.total_msg_cnt);
+      totalChart.update();
+    }
+
     roomSelect.addEventListener('change', refreshSeries);
 
     async function tick() {
       try {
         await refreshTop();
         await refreshRooms();
+        await refreshTotals();
       } catch (err) {
         console.error(err);
       }
@@ -317,6 +362,15 @@ def api_rooms():
         return jsonify({"rooms": rooms})
     except Exception as exc:
         return jsonify({"error": str(exc), "rooms": []}), 500
+
+
+@app.route("/api/all_rooms_totals")
+def api_all_rooms_totals():
+    try:
+        items = fetch_all_rooms_totals(limit=int(request.args.get("limit", 50)))
+        return jsonify({"items": items})
+    except Exception as exc:
+        return jsonify({"error": str(exc), "items": []}), 500
 
 
 if __name__ == "__main__":

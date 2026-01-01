@@ -39,23 +39,16 @@ kafka_df = (
     .load()
 )
 
-parsed = (
-    kafka_df.select(
-        col("key").cast("string").alias("k"),
-        col("partition").alias("p"),
-        col("offset").alias("o"),
-        from_json(col("value").cast("string"), schema).alias("j"),
-    )
-    .select("k", "p", "o", "j.*")
-)
+parsed = kafka_df.select(
+    col("key").cast("string").alias("k"),
+    col("partition").alias("p"),
+    col("offset").alias("o"),
+    from_json(col("value").cast("string"), schema).alias("j"),
+).select("k", "p", "o", "j.*")
 
 event_time_clean = regexp_replace(col("event_time"), "Z$", "+00:00")
-event_time_ms_trim = regexp_replace(
-    event_time_clean, r"(\.\d{3})\d+([+-].*)$", r"\1\2"
-)
+event_time_ms_trim = regexp_replace(event_time_clean, r"(\.\d{3})\d+([+-].*)$", r"\1\2")
 event_ts = coalesce(
-    to_timestamp(event_time_ms_trim, "yyyy-MM-dd'T'HH:mm:ss.SSSXXX"),
-    to_timestamp(event_time_clean, "yyyy-MM-dd'T'HH:mm:ssXXX"),
     to_timestamp(from_unixtime((col("event_time").cast(LongType()) / 1000))),
 )
 

@@ -45,6 +45,24 @@ services:
     depends_on: [kafka]
     networks: [bigdata_net]
 
+  kafka-init:
+    image: apache/kafka:3.7.1
+    platform: linux/arm64
+    container_name: kafka-init
+    depends_on: [kafka]
+    networks: [bigdata_net]
+    entrypoint:
+      - bash
+      - -lc
+      - >
+        /opt/kafka/bin/kafka-topics.sh
+        --bootstrap-server kafka:19092
+        --create --if-not-exists
+        --topic twitchchat_events
+        --partitions 12
+        --replication-factor 1
+    restart: "no"
+
   # =========================
   # 3x Producers -> Kafka
   # =========================
@@ -133,7 +151,8 @@ services:
     image: apache/spark:3.5.3
     platform: linux/arm64
     container_name: spark-job-1
-    depends_on: [spark-master, kafka, namenode, hive-server2, elasticsearch]
+    # depends_on: [spark-master, kafka, namenode, hive-server2, elasticsearch]
+    depends_on: [spark-master, kafka, namenode]
     volumes:
       - ./spark/jobs:/opt/spark-apps
     extra_hosts:
@@ -153,28 +172,28 @@ services:
   # =========================
   # Elasticsearch (+ Kibana optional)
   # =========================
-  elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
-    container_name: elasticsearch
-    environment:
-      - discovery.type=single-node
-      - xpack.security.enabled=false
-      - ES_JAVA_OPTS=-Xms1g -Xmx1g
-    ports:
-      - "9200:9200"
-    volumes:
-      - es_data:/usr/share/elasticsearch/data
-    networks: [bigdata_net]
+  # elasticsearch:
+  #   image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
+  #   container_name: elasticsearch
+  #   environment:
+  #     - discovery.type=single-node
+  #     - xpack.security.enabled=false
+  #     - ES_JAVA_OPTS=-Xms1g -Xmx1g
+  #   ports:
+  #     - "9200:9200"
+  #   volumes:
+  #     - es_data:/usr/share/elasticsearch/data
+  #   networks: [bigdata_net]
 
-  kibana:
-    image: docker.elastic.co/kibana/kibana:8.13.4
-    container_name: kibana
-    environment:
-      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
-    ports:
-      - "5601:5601"
-    depends_on: [elasticsearch]
-    networks: [bigdata_net]
+  # kibana:
+  #   image: docker.elastic.co/kibana/kibana:8.13.4
+  #   container_name: kibana
+  #   environment:
+  #     - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+  #   ports:
+  #     - "5601:5601"
+  #   depends_on: [elasticsearch]
+  #   networks: [bigdata_net]
 
 
   # =========================
@@ -205,46 +224,46 @@ services:
       - hdfs_datanode:/hadoop/dfs/data
     networks: [bigdata_net]
 
-  hive-metastore-postgres:
-    image: postgres:15
-    container_name: hive-metastore-postgres
-    environment:
-      - POSTGRES_DB=metastore
-      - POSTGRES_USER=hive
-      - POSTGRES_PASSWORD=hive
-    volumes:
-      - hive_pg:/var/lib/postgresql/data
-    networks: [bigdata_net]
+  # hive-metastore-postgres:
+  #   image: postgres:15
+  #   container_name: hive-metastore-postgres
+  #   environment:
+  #     - POSTGRES_DB=metastore
+  #     - POSTGRES_USER=hive
+  #     - POSTGRES_PASSWORD=hive
+  #   volumes:
+  #     - hive_pg:/var/lib/postgresql/data
+  #   networks: [bigdata_net]
 
-  hive-metastore:
-    image: bde2020/hive:2.3.2-postgresql-metastore
-    container_name: hive-metastore
-    environment:
-      - HIVE_CORE_CONF_javax_jdo_option_ConnectionURL=jdbc:postgresql://hive-metastore-postgres:5432/metastore
-      - HIVE_CORE_CONF_javax_jdo_option_ConnectionDriverName=org.postgresql.Driver
-      - HIVE_CORE_CONF_javax_jdo_option_ConnectionUserName=hive
-      - HIVE_CORE_CONF_javax_jdo_option_ConnectionPassword=hive
-      - HIVE_SITE_CONF_hive_metastore_uris=thrift://hive-metastore:9083
-      - CORE_CONF_fs_defaultFS=hdfs://namenode:8020
-    depends_on: [namenode, datanode, hive-metastore-postgres]
-    ports:
-      - "9083:9083"
-    networks: [bigdata_net]
+  # hive-metastore:
+  #   image: bde2020/hive:2.3.2-postgresql-metastore
+  #   container_name: hive-metastore
+  #   environment:
+  #     - HIVE_CORE_CONF_javax_jdo_option_ConnectionURL=jdbc:postgresql://hive-metastore-postgres:5432/metastore
+  #     - HIVE_CORE_CONF_javax_jdo_option_ConnectionDriverName=org.postgresql.Driver
+  #     - HIVE_CORE_CONF_javax_jdo_option_ConnectionUserName=hive
+  #     - HIVE_CORE_CONF_javax_jdo_option_ConnectionPassword=hive
+  #     - HIVE_SITE_CONF_hive_metastore_uris=thrift://hive-metastore:9083
+  #     - CORE_CONF_fs_defaultFS=hdfs://namenode:8020
+  #   depends_on: [namenode, datanode, hive-metastore-postgres]
+  #   ports:
+  #     - "9083:9083"
+  #   networks: [bigdata_net]
 
-  hive-server2:
-    image: bde2020/hive:2.3.2-postgresql-metastore
-    container_name: hive-server2
-    environment:
-      - HIVE_CORE_CONF_javax_jdo_option_ConnectionURL=jdbc:postgresql://hive-metastore-postgres:5432/metastore
-      - HIVE_CORE_CONF_javax_jdo_option_ConnectionDriverName=org.postgresql.Driver
-      - HIVE_CORE_CONF_javax_jdo_option_ConnectionUserName=hive
-      - HIVE_CORE_CONF_javax_jdo_option_ConnectionPassword=hive
-      - HIVE_SITE_CONF_hive_metastore_uris=thrift://hive-metastore:9083
-      - CORE_CONF_fs_defaultFS=hdfs://namenode:8020
-    depends_on: [hive-metastore]
-    ports:
-      - "10000:10000"  # beeline/jdbc
-    networks: [bigdata_net]
+  # hive-server2:
+  #   image: bde2020/hive:2.3.2-postgresql-metastore
+  #   container_name: hive-server2
+  #   environment:
+  #     - HIVE_CORE_CONF_javax_jdo_option_ConnectionURL=jdbc:postgresql://hive-metastore-postgres:5432/metastore
+  #     - HIVE_CORE_CONF_javax_jdo_option_ConnectionDriverName=org.postgresql.Driver
+  #     - HIVE_CORE_CONF_javax_jdo_option_ConnectionUserName=hive
+  #     - HIVE_CORE_CONF_javax_jdo_option_ConnectionPassword=hive
+  #     - HIVE_SITE_CONF_hive_metastore_uris=thrift://hive-metastore:9083
+  #     - CORE_CONF_fs_defaultFS=hdfs://namenode:8020
+  #   depends_on: [hive-metastore]
+  #   ports:
+  #     - "10000:10000"  # beeline/jdbc
+  #   networks: [bigdata_net]
 
 volumes:
   kafka_data:
