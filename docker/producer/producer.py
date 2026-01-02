@@ -39,17 +39,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--kafka-topic", default=os.getenv("TOPIC", "twitchchat_events"))
 
     # ===== 回放 =====
-    p.add_argument("--speedup", type=float, default=float(os.getenv("SPEEDUP", "60")))
-    p.add_argument("--max-sleep", type=float, default=float(os.getenv("MAX_SLEEP", "0.2")))
+    p.add_argument("--speedup", type=float, default=float(os.getenv("SPEEDUP", "120")))
+    p.add_argument("--max-sleep", type=float, default=float(os.getenv("MAX_SLEEP", "0.1")))
 
     # ===== 运行参数 =====
-    p.add_argument("--batch-size", type=int, default=int(os.getenv("BATCH_SIZE", "2")))
+    p.add_argument("--batch-size", type=int, default=int(os.getenv("BATCH_SIZE", "2000")))
     p.add_argument(
-        "--flush-every", type=int, default=int(os.getenv("FLUSH_EVERY", "2"))
+        "--flush-every", type=int, default=int(os.getenv("FLUSH_EVERY", "1000"))
     )
     p.add_argument("--producer-id", type=int, default=int(os.getenv("PRODUCER_ID", "1")))
     p.add_argument("--num-producers", type=int, default=int(os.getenv("NUM_PRODUCERS", "3")))
-    p.add_argument("--rooms-per-producer", type=int, default=int(os.getenv("ROOMS_PER_PRODUCER", "3")))
+    p.add_argument("--rooms-per-producer", type=int, default=int(os.getenv("ROOMS_PER_PRODUCER", "6")))
     p.add_argument("--room-seed", type=int, default=int(os.getenv("ROOM_SEED", "42")))
 
     return p.parse_args()
@@ -127,11 +127,13 @@ def main() -> None:
     sim_zero = time.time()
     next_progress_log = sim_zero + 60.0 / speedup
     stream_sim_start: Dict[str, float] = {}
+    sim_span_s = 3600.0
+    real_span_s = sim_span_s / speedup
     for r in all_streams:
         stream_hash = str(r["stream_hash"])
         start_ts = int(r["stream_start_ts"])
         ratio = 0.0 if span == 0 else (start_ts - min_start_ts) / span
-        stream_sim_start[stream_hash] = sim_zero + ratio * 3600.0
+        stream_sim_start[stream_hash] = sim_zero + ratio * real_span_s
 
     print_flush(
         "[producer] mysql="
@@ -148,7 +150,7 @@ def main() -> None:
         f"[producer] assigned_streams={len(assigned_streams)} ids={assigned_stream_hashes}"
     )
     for stream_hash in assigned_stream_hashes:
-        mapped_s = stream_sim_start.get(stream_hash, sim_zero) - sim_zero
+        mapped_s = (stream_sim_start.get(stream_hash, sim_zero) - sim_zero) * speedup
         print_flush(
             f"[producer] room_start_sim_s room={stream_hash} start_s={mapped_s:.3f}"
         )
@@ -162,7 +164,8 @@ def main() -> None:
         c.`{args.col_seq}`     AS msg_seq,
         c.`{args.col_user}`    AS user_id,
         c.`{args.col_text}`    AS text,
-        m.stream_start_ts      AS stream_start_ts
+        m.stream_start_ts      AS stream_start_ts,
+        (m.stream_start_ts + (c.`{args.col_offset}` / 1000.0)) AS event_ts
     FROM `{args.mysql_table}` c
     JOIN (
         SELECT
@@ -173,7 +176,7 @@ def main() -> None:
     ) m ON m.stream_hash = c.`{args.col_stream}`
     WHERE c.`{args.col_stream}` IN ({placeholders})
     ORDER BY
-        m.stream_start_ts ASC,
+        event_ts ASC,
         c.`{args.col_stream}` ASC,
         c.`{args.col_segment}` ASC,
         c.`{args.col_offset}` ASC,
@@ -195,6 +198,7 @@ def main() -> None:
                     stream_hash = str(r.get("stream_hash") or "")
                     offset_ms = int(r.get("offset_ms") or 0)
                     segment_no = int(r.get("segment_no") or 0)
+                    sim_start = stream_sim_start.get(stream_hash, sim_zero)
 
                     sim_start = stream_sim_start.get(stream_hash, sim_zero)
                     target_time = sim_start + (offset_ms / 1000.0 / speedup)
@@ -203,7 +207,7 @@ def main() -> None:
                         if now >= next_progress_log:
                             elapsed_s = (now - sim_zero) * speedup
                             print_flush(f"[producer] sim_elapsed_s={elapsed_s:.0f}")
-                            next_progress_log += 60.0 / speedup
+                            next_progress_log += 600.0 / speedup
                         if now >= target_time:
                             break
                         sleep_s = target_time - now
@@ -212,8 +216,9 @@ def main() -> None:
                         if sleep_s > 0:
                             time.sleep(sleep_s)
 
+                    mapped_start_ms = int((sim_start - sim_zero) * speedup * 1000.0)
                     payload: Dict[str, Any] = {
-                        "event_time": offset_ms,
+                        "event_time": mapped_start_ms + offset_ms,
                         "room_id": stream_hash,
                         "user_id": None if r.get("user_id") is None else str(r.get("user_id")),
                         "text": "" if r.get("text") is None else str(r.get("text")),

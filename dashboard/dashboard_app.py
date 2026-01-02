@@ -317,7 +317,7 @@ def index() -> Response:
     }
 
     tick();
-    setInterval(tick, 5000);
+    setInterval(tick, 1000);
   </script>
 </body>
 </html>
