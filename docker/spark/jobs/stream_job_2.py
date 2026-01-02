@@ -2,9 +2,11 @@
 import logging
 import os
 import pandas as pd
-from typing import Iterator
 import joblib
 import sys
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
+from pyspark.sql.types import DoubleType
 
 print(sys.version)  # 版本信息
 print(sys.prefix)  # 环境前缀（虚拟环境/conda 很有用）
@@ -12,9 +14,6 @@ print(sys.base_prefix)  # 基础 Python 前缀（用来判断是否在 venv）
 print(sys.executable)
 print(sys.path)
 
-from pyspark.sql import SparkSession
-from pyspark.sql import functions as F
-from pyspark.sql.types import DoubleType
 
 # =========================
 # 配置
@@ -39,17 +38,20 @@ OUT_TABLE = os.getenv("OUT_TABLE", "room_toxic_10m")
 OUT_TOPN_TABLE = os.getenv("OUT_TOPN_TABLE", "room_toxic_topn_10m")
 TOPN = int(os.getenv("TOPN", "10"))
 
+jdbc_url = f"jdbc:mysql://{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DB}?useUnicode=true&characterEncoding=utf8&useSSL=false"
+
+
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s %(levelname)s [stream_job_2] %(message)s",
 )
 logger = logging.getLogger("stream_job_2")
 
+spark = SparkSession.builder.appName("twitch-toxicity-streaming").getOrCreate()
+spark.sparkContext.setLogLevel("WARN")
 
-# =========================
-# 模型加载（每个 Python worker 初始化时加载一次）
-# =========================
-MODEL_OBJ = joblib.load(MODEL_PATH)
+# 模型加载
+model_obj = joblib.load(MODEL_PATH)
 
 
 # =========================
@@ -59,8 +61,8 @@ MODEL_OBJ = joblib.load(MODEL_PATH)
 # =========================
 @F.pandas_udf(DoubleType())
 def toxicity_score_udf(text_col: pd.Series) -> pd.Series:
-    pipe = MODEL_OBJ["pipeline"]
-    iso = MODEL_OBJ.get("isotonic", None)
+    pipe = model_obj["pipeline"]
+    iso = model_obj.get("isotonic", None)
 
     # 清洗：避免 None
     x = text_col.fillna("").astype(str).values
@@ -73,9 +75,6 @@ def toxicity_score_udf(text_col: pd.Series) -> pd.Series:
 
     return p
 
-
-spark = SparkSession.builder.appName("twitch-toxicity-streaming").getOrCreate()
-spark.sparkContext.setLogLevel("WARN")
 
 # 1) 读 Kafka
 raw = (
@@ -105,13 +104,13 @@ df = (
 )
 
 # 2) 在线推理：toxicity_score + label
-scored = df.withColumn(
-    "toxicity_score", toxicity_score_udf(F.col("text"))
-).withColumn("toxic_label", (F.col("toxicity_score") >= F.lit(0.5)).cast("int"))
+scored = df.withColumn("toxicity_score", toxicity_score_udf(F.col("text"))).withColumn(
+    "toxic_label", (F.col("toxicity_score") >= F.lit(0.5)).cast("int")
+)
 
 # 3) 10分钟窗口聚合（每房间：msg_cnt、toxic_cnt、toxic_ratio）
 agg10m = (
-    scored.withWatermark("event_time", "10 seconds")
+    scored.withWatermark("event_time", "20 seconds")
     .groupBy(F.window("event_time", "10 minutes").alias("w"), F.col("room_id"))
     .agg(
         F.count(F.lit(1)).alias("msg_cnt_10m"),
@@ -175,16 +174,17 @@ topn10m = (
     )
 )
 
-# 5) foreachBatch 写 MySQL
-jdbc_url = f"jdbc:mysql://{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DB}?useUnicode=true&characterEncoding=utf8&useSSL=false"
 
+# 5) foreachBatch 写 MySQL
 def write_to_mysql(batch_df, batch_id: int):
     batch_cnt = batch_df.count()
     if batch_cnt == 0:
         logger.info("foreachBatch empty batch")
         return
     max_window_end = batch_df.selectExpr("max(window_end) as max_window_end").collect()
-    max_window_end_value = max_window_end[0]["max_window_end"] if max_window_end else None
+    max_window_end_value = (
+        max_window_end[0]["max_window_end"] if max_window_end else None
+    )
     current_event_time = (
         max_window_end_value.isoformat() if max_window_end_value else "n/a"
     )
@@ -201,13 +201,16 @@ def write_to_mysql(batch_df, batch_id: int):
         .save()
     )
 
+
 def write_topn_to_mysql(batch_df, batch_id: int):
     batch_cnt = batch_df.count()
     if batch_cnt == 0:
         logger.info("foreachBatch(topn) empty batch")
         return
     max_window_end = batch_df.selectExpr("max(window_end) as max_window_end").collect()
-    max_window_end_value = max_window_end[0]["max_window_end"] if max_window_end else None
+    max_window_end_value = (
+        max_window_end[0]["max_window_end"] if max_window_end else None
+    )
     current_event_time = (
         max_window_end_value.isoformat() if max_window_end_value else "n/a"
     )
@@ -224,6 +227,7 @@ def write_topn_to_mysql(batch_df, batch_id: int):
         .save()
     )
 
+
 q_agg = (
     agg10m.writeStream.outputMode(
         "append"
@@ -237,9 +241,7 @@ q_agg = (
 q_topn = (
     topn10m.writeStream.outputMode("append")
     .foreachBatch(write_topn_to_mysql)
-    .option(
-        "checkpointLocation", "/opt/spark-apps/checkpoints/job2/toxicity_topn_10m"
-    )
+    .option("checkpointLocation", "/opt/spark-apps/checkpoints/job2/toxicity_topn_10m")
     .trigger(processingTime="5 seconds")
     .start()
 )

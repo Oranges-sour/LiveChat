@@ -1,26 +1,37 @@
 import logging
 import os
-from datetime import datetime, timezone
-
+import sys
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import (
-    col,
-    coalesce,
-    from_json,
-    from_unixtime,
-    max as spark_max,
-    regexp_replace,
-    sum as spark_sum,
-    to_timestamp,
-    when,
-    window,
+from pyspark.sql import functions as F
+
+print(sys.version)  # 版本信息
+print(sys.prefix)  # 环境前缀（虚拟环境/conda 很有用）
+print(sys.base_prefix)  # 基础 Python 前缀（用来判断是否在 venv）
+print(sys.executable)
+print(sys.path)
+
+KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "kafka:19092")
+KAFKA_TOPIC = os.getenv("KAFKA_TOPIC", "twitchchat_events")
+STARTING_OFFSETS = os.getenv("STARTING_OFFSETS", "earliest")
+WATERMARK_DELAY = os.getenv("WATERMARK_DELAY", "20 seconds")
+TRIGGER_INTERVAL = os.getenv("TRIGGER_INTERVAL", "3 seconds")
+
+MYSQL_HOST = os.getenv("MYSQL_HOST", "host.docker.internal")
+MYSQL_PORT = os.getenv("MYSQL_PORT", "3306")
+MYSQL_DB = os.getenv("MYSQL_DB", "twitch_dashboard")
+MYSQL_USER = os.getenv("MYSQL_USER", "root")
+MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD", "")
+MYSQL_TABLE = os.getenv("MYSQL_TABLE", "room_msg_cnt_10m")
+
+CHECKPOINT_LOCATION = os.getenv(
+    "CHECKPOINT_LOCATION",
+    "/opt/spark-apps/checkpoints/job1/spark_room_msg_cnt_10m_chk",
 )
-from pyspark.sql.types import StructType, StructField, StringType, IntegerType, LongType
 
-EVENT_TIME_BASE_MS = 1767225600000  # 2026-01-01T00:00:00Z in milliseconds
+jdbc_url = f"jdbc:mysql://{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DB}?useUnicode=true&characterEncoding=utf8&useSSL=false"
 
-spark = SparkSession.builder.appName("kafka-hello-stream").getOrCreate()
-spark.sparkContext.setLogLevel("WARN")
+# Kafka value is JSON.
+json_schema = "event_time BIGINT, room_id STRING, text STRING"
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -28,102 +39,62 @@ logging.basicConfig(
 )
 logger = logging.getLogger("stream_job_1")
 
-schema = StructType(
-    [
-        StructField("event_time", LongType(), True),
-        StructField("room_id", StringType(), True),
-        StructField("producer_id", IntegerType(), True),
-        StructField("text", StringType(), True),
-    ]
-)
 
-kafka_df = (
+spark = SparkSession.builder.appName("kafka-hello-stream").getOrCreate()
+spark.sparkContext.setLogLevel("WARN")
+
+raw = (
     spark.readStream.format("kafka")
-    .option("kafka.bootstrap.servers", "kafka:19092")
-    .option("subscribe", "twitchchat_events")
-    .option("startingOffsets", "earliest")
+    .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP)
+    .option("subscribe", KAFKA_TOPIC)
+    .option("startingOffsets", STARTING_OFFSETS)
     .load()
 )
 
-parsed = kafka_df.select(
-    col("key").cast("string").alias("k"),
-    col("partition").alias("p"),
-    col("offset").alias("o"),
-    from_json(col("value").cast("string"), schema).alias("j"),
-).select("k", "p", "o", "j.*")
-
-event_ts = to_timestamp(from_unixtime(col("event_time") / 1000))
-
-parsed_with_event = parsed.withColumn("event_ts", event_ts)
-
-def log_batch_stats(batch_df, batch_id):
-    stats = (
-        batch_df.select(
-            spark_sum(when(col("event_ts").isNull(), 1).otherwise(0)).alias("event_ts_null"),
-            spark_sum(when(col("room_id").isNull(), 1).otherwise(0)).alias("room_id_null"),
-            spark_max(col("event_time")).alias("event_time_max"),
-        )
-        .collect()
-    )
-    total = batch_df.count()
-    event_ts_null = stats[0]["event_ts_null"] if stats else 0
-    room_id_null = stats[0]["room_id_null"] if stats else 0
-    event_time_max = stats[0]["event_time_max"] if stats else None
-    event_ts_null = int(event_ts_null or 0)
-    room_id_null = int(room_id_null or 0)
-    if event_time_max is not None:
-        event_time_ms = EVENT_TIME_BASE_MS + int(event_time_max)
-        event_time_iso = datetime.fromtimestamp(
-            event_time_ms / 1000, tz=timezone.utc
-        ).isoformat()
-    else:
-        event_time_iso = "n/a"
-    logger.info(
-        "batch_id=%s total=%d event_ts_null=%d room_id_null=%d current_event_time=%s",
-        batch_id,
-        total,
-        event_ts_null,
-        room_id_null,
-        event_time_iso,
-    )
+df = (
+    raw.select(F.from_json(F.col("value").cast("string"), json_schema).alias("j"))
+    .select("j.*")
+    .withColumn("event_ts", F.to_timestamp(F.from_unixtime(F.col("event_time") / 1000)))
+    .withColumn("room_id", F.col("room_id").cast("string"))
+    .withColumn("text", F.col("text").cast("string"))
+    .filter(F.col("event_ts").isNotNull() & F.col("room_id").isNotNull())
+)
 
 windowed = (
-    parsed_with_event
-    .filter(col("event_ts").isNotNull() & col("room_id").isNotNull())
-    .withWatermark("event_ts", os.getenv("WATERMARK_DELAY", "10 seconds"))
-    .groupBy(window(col("event_ts"), "10 minutes"), col("room_id"))
+    df.withWatermark("event_ts", WATERMARK_DELAY)
+    .groupBy(F.window(F.col("event_ts"), "10 minutes"), F.col("room_id"))
     .count()
     .withColumnRenamed("count", "msg_cnt_10m")
 )
 
 
 def write_to_mysql(batch_df, _):
-    logger.info("foreachBatch start")
     batch_cnt = batch_df.count()
     if batch_cnt == 0:
         logger.info("foreachBatch empty batch")
         return
+    max_window_end = batch_df.selectExpr("max(window.end) as max_window_end").collect()
+    max_window_end_value = (
+        max_window_end[0]["max_window_end"] if max_window_end else None
+    )
+    current_event_time = (
+        max_window_end_value.isoformat() if max_window_end_value else "n/a"
+    )
     logger.info("foreachBatch rows=%d", batch_cnt)
+    logger.info("foreachBatch current_event_time=%s", current_event_time)
     (
         batch_df.select(
-            col("window.start").alias("window_start"),
-            col("window.end").alias("window_end"),
-            col("room_id"),
-            col("msg_cnt_10m"),
+            F.col("window.start").alias("window_start"),
+            F.col("window.end").alias("window_end"),
+            F.col("room_id"),
+            F.col("msg_cnt_10m"),
         )
         .write.format("jdbc")
         .mode("append")
-        .option(
-            "url",
-            "jdbc:mysql://{host}:{port}/{db}?useSSL=false&serverTimezone=UTC&characterEncoding=utf8".format(
-                host=os.getenv("MYSQL_HOST", "host.docker.internal"),
-                port=os.getenv("MYSQL_PORT", "3306"),
-                db=os.getenv("MYSQL_DB", "twitch_dashboard"),
-            ),
-        )
-        .option("dbtable", os.getenv("MYSQL_TABLE", "room_msg_cnt_10m"))
-        .option("user", os.getenv("MYSQL_USER", "root"))
-        .option("password", os.getenv("MYSQL_PASSWORD", ""))
+        .option("url", jdbc_url)
+        .option("dbtable", MYSQL_TABLE)
+        .option("user", MYSQL_USER)
+        .option("password", MYSQL_PASSWORD)
         .option("driver", "com.mysql.cj.jdbc.Driver")
         .save()
     )
@@ -132,31 +103,10 @@ def write_to_mysql(batch_df, _):
 
 q = (
     windowed.writeStream.foreachBatch(write_to_mysql)
-    # Use append so each window is written once when watermark closes it.
     .outputMode("append")
-    .trigger(processingTime=os.getenv("TRIGGER_INTERVAL", "2 seconds"))
-    .option(
-        "checkpointLocation",
-        os.getenv(
-            "CHECKPOINT_LOCATION",
-            "/opt/spark-apps/checkpoints/job1/spark_room_msg_cnt_10m_chk",
-        ),
-    )
+    .trigger(processingTime=TRIGGER_INTERVAL)
+    .option("checkpointLocation", CHECKPOINT_LOCATION)
     .start()
 )
 
-debug_q = (
-    parsed_with_event.writeStream.foreachBatch(log_batch_stats)
-    .outputMode("append")
-    .trigger(processingTime=os.getenv("TRIGGER_INTERVAL", "1 seconds"))
-    .option(
-        "checkpointLocation",
-        os.getenv(
-            "DEBUG_CHECKPOINT_LOCATION",
-            "/opt/spark-apps/checkpoints/job1/spark_room_msg_cnt_10m_dbg_chk",
-        ),
-    )
-    .start()
-)
-
-q.awaitTermination()
+spark.streams.awaitAnyTermination()
