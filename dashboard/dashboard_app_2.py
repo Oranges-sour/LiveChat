@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import os
-from datetime import datetime
-from typing import Any, Dict, List
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
 
 import pymysql
 from flask import Flask, jsonify, request, Response
@@ -31,11 +31,17 @@ def get_conn():
 
 def fetch_latest_rooms(limit: int = 10) -> List[Dict[str, Any]]:
     sql = f"""
-        SELECT room_id, msg_cnt_10m, toxic_cnt_10m, toxic_ratio_10m, toxicity_avg_10m,
-               window_start, window_end
+        SELECT room_id,
+               SUM(msg_cnt_10m) AS msg_cnt_4h,
+               SUM(toxic_cnt_10m) AS toxic_cnt_4h,
+               SUM(toxic_cnt_10m) / NULLIF(SUM(msg_cnt_10m), 0) AS toxic_ratio_4h
         FROM `{DB_TABLE_AGG}`
-        WHERE window_start = (SELECT MAX(window_start) FROM `{DB_TABLE_AGG}`)
-        ORDER BY toxic_ratio_10m DESC
+        WHERE window_start >= (
+            SELECT IFNULL(DATE_SUB(MAX(window_start), INTERVAL 4 HOUR), NOW() - INTERVAL 4 HOUR)
+            FROM `{DB_TABLE_AGG}`
+        )
+        GROUP BY room_id
+        ORDER BY toxic_ratio_4h DESC
         LIMIT %s
     """
     with get_conn() as conn:
@@ -74,23 +80,35 @@ def fetch_rooms(limit: int = 50) -> List[str]:
     return [r["room_id"] for r in rows]
 
 
-def fetch_latest_topn(room_id: str, limit: int = 10) -> List[Dict[str, Any]]:
+def fetch_latest_window_end() -> Optional[datetime]:
+    sql = f"SELECT MAX(window_start) AS latest_window_start FROM `{DB_TABLE_AGG}`"
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+            row = cur.fetchone()
+    return row.get("latest_window_start") if row else None
+
+
+def fetch_latest_topn(
+    room_id: str, limit: Optional[int] = None, offset: Optional[int] = None
+) -> List[Dict[str, Any]]:
     sql = f"""
         SELECT window_start, window_end, event_time, user_id, msg_id,
                toxicity_score, text
         FROM `{DB_TABLE_TOPN}`
         WHERE room_id = %s
-          AND window_start = (
-            SELECT MAX(window_start)
-            FROM `{DB_TABLE_TOPN}`
-            WHERE room_id = %s
-          )
-        ORDER BY toxicity_score DESC
-        LIMIT %s
+        ORDER BY event_time ASC
     """
+    params = [room_id]
+    if limit is not None:
+        sql += "\n        LIMIT %s"
+        params.append(limit)
+        if offset is not None:
+            sql += " OFFSET %s"
+            params.append(offset)
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(sql, (room_id, room_id, limit))
+            cur.execute(sql, params)
             return cur.fetchall()
 
 
@@ -188,6 +206,12 @@ def index() -> Response:
       font-size: 12px;
       margin-top: 4px;
     }
+    .table-wrap {
+      max-height: 700px;
+      overflow: auto;
+      border: 1px solid rgba(255,255,255,0.06);
+      border-radius: 10px;
+    }
     table {
       width: 100%;
       border-collapse: collapse;
@@ -219,7 +243,7 @@ def index() -> Response:
   <section class="grid">
     <div class="stack">
       <div class="card">
-        <h2>最新窗口 毒性占比 Top 房间</h2>
+        <h2>4 小时内毒性占比 Top 房间</h2>
         <canvas id="ratioChart" height="140"></canvas>
         <div class="meta">
           <span class="pill" id="windowTime">--</span>
@@ -236,22 +260,27 @@ def index() -> Response:
       </div>
     </div>
     <div class="card">
-      <h2>最新窗口 Top 毒性文本</h2>
+      <h2>直播间毒性文本（按时间）</h2>
       <div class="toolbar">
         <label for="roomSelect2" class="sub">选择房间</label>
         <select id="roomSelect2"></select>
+        <button id="prevPage" type="button">上一页</button>
+        <button id="nextPage" type="button">下一页</button>
+        <span class="sub" id="pageInfo">第 1 页</span>
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th>时间</th>
-            <th>用户</th>
-            <th>分数</th>
-            <th>文本</th>
-          </tr>
-        </thead>
-        <tbody id="topnBody"></tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>用户</th>
+              <th>分数</th>
+              <th>文本</th>
+            </tr>
+          </thead>
+          <tbody id="topnBody"></tbody>
+        </table>
+      </div>
     </div>
   </section>
 
@@ -263,6 +292,11 @@ def index() -> Response:
     const roomSelect = document.getElementById('roomSelect');
     const roomSelect2 = document.getElementById('roomSelect2');
     const topnBody = document.getElementById('topnBody');
+    const prevPageBtn = document.getElementById('prevPage');
+    const nextPageBtn = document.getElementById('nextPage');
+    const pageInfoEl = document.getElementById('pageInfo');
+    let currentPage = 1;
+    const pageSize = 50;
 
     const ratioChart = new Chart(ratioCtx, {
       type: 'bar',
@@ -282,7 +316,6 @@ def index() -> Response:
       data: {
         labels: [],
         datasets: [
-          { label: '毒性占比', data: [], borderColor: '#ff6b6b', backgroundColor: 'rgba(255,107,107,0.15)', fill: true, tension: 0.3 },
           { label: '平均毒性', data: [], borderColor: '#7bdff6', backgroundColor: 'rgba(123,223,246,0.1)', fill: true, tension: 0.3 }
         ]
       },
@@ -296,6 +329,12 @@ def index() -> Response:
       }
     });
 
+    function updateYAxisMax(chart, values) {
+      const maxValue = Math.max(0, ...values);
+      const padded = maxValue <= 0 ? 0.1 : Math.min(1, Math.max(0.1, maxValue * 1.2));
+      chart.options.scales.y.max = padded;
+    }
+
     async function fetchJSON(url) {
       const res = await fetch(url);
       if (!res.ok) throw new Error('Network error');
@@ -305,9 +344,10 @@ def index() -> Response:
     async function refreshTop() {
       const data = await fetchJSON('/api/latest_rooms');
       const labels = data.items.map(x => x.room_id);
-      const values = data.items.map(x => x.toxic_ratio_10m);
+      const values = data.items.map(x => x.toxic_ratio_4h);
       ratioChart.data.labels = labels;
       ratioChart.data.datasets[0].data = values;
+      updateYAxisMax(ratioChart, values);
       ratioChart.update();
       windowTimeEl.textContent = data.window_range || '--';
 
@@ -339,16 +379,19 @@ def index() -> Response:
       const roomId = roomSelect.value;
       if (!roomId) return;
       const data = await fetchJSON(`/api/room_series?room_id=${encodeURIComponent(roomId)}`);
-      seriesChart.data.labels = data.items.map(x => x.window_start);
-      seriesChart.data.datasets[0].data = data.items.map(x => x.toxic_ratio_10m);
-      seriesChart.data.datasets[1].data = data.items.map(x => x.toxicity_avg_10m);
+      const labels = data.items.map(x => x.window_start);
+      const avgValues = data.items.map(x => x.toxicity_avg_10m);
+      seriesChart.data.labels = labels;
+      seriesChart.data.datasets[0].data = avgValues;
+      updateYAxisMax(seriesChart, avgValues);
       seriesChart.update();
     }
 
     async function refreshTopn() {
       const roomId = roomSelect2.value;
       if (!roomId) return;
-      const data = await fetchJSON(`/api/latest_topn?room_id=${encodeURIComponent(roomId)}`);
+      const offset = (currentPage - 1) * pageSize;
+      const data = await fetchJSON(`/api/latest_topn?room_id=${encodeURIComponent(roomId)}&limit=${pageSize}&offset=${offset}`);
       topnBody.innerHTML = data.items.map(x => `
         <tr>
           <td>${x.event_time || '--'}</td>
@@ -357,10 +400,26 @@ def index() -> Response:
           <td class="text-cell">${x.text || ''}</td>
         </tr>
       `).join('');
+      pageInfoEl.textContent = `第 ${currentPage} 页`;
+      prevPageBtn.disabled = currentPage <= 1;
+      nextPageBtn.disabled = data.items.length < pageSize;
     }
 
     roomSelect.addEventListener('change', refreshSeries);
-    roomSelect2.addEventListener('change', refreshTopn);
+    roomSelect2.addEventListener('change', () => {
+      currentPage = 1;
+      refreshTopn();
+    });
+    prevPageBtn.addEventListener('click', () => {
+      if (currentPage > 1) {
+        currentPage -= 1;
+        refreshTopn();
+      }
+    });
+    nextPageBtn.addEventListener('click', () => {
+      currentPage += 1;
+      refreshTopn();
+    });
 
     async function tick() {
       try {
@@ -386,12 +445,12 @@ def index() -> Response:
 def api_latest_rooms():
     try:
         items = fetch_latest_rooms(limit=int(request.args.get("limit", 10)))
-        if items:
-            ws = items[0]["window_start"]
-            we = items[0]["window_end"]
-            window_range = f"{ws} ~ {we}"
+        latest_end = fetch_latest_window_end()
+        if latest_end:
+            start = latest_end - timedelta(hours=4)
+            window_range = f"{start:%m-%d %H:%M} ~ {latest_end:%m-%d %H:%M}"
         else:
-            window_range = None
+            window_range = "近 4 小时" if items else None
         return jsonify({"items": items, "window_range": window_range})
     except Exception as exc:
         return jsonify({"error": str(exc), "items": []}), 500
@@ -427,7 +486,11 @@ def api_latest_topn():
     if not room_id:
         return jsonify({"error": "room_id is required", "items": []}), 400
     try:
-        items = fetch_latest_topn(room_id, limit=int(request.args.get("limit", 10)))
+        limit_arg = request.args.get("limit")
+        offset_arg = request.args.get("offset")
+        limit = int(limit_arg) if limit_arg else None
+        offset = int(offset_arg) if offset_arg else None
+        items = fetch_latest_topn(room_id, limit=limit, offset=offset)
         for item in items:
             if isinstance(item.get("event_time"), datetime):
                 item["event_time"] = item["event_time"].strftime("%H:%M:%S")

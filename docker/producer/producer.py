@@ -49,7 +49,7 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--producer-id", type=int, default=int(os.getenv("PRODUCER_ID", "1")))
     p.add_argument("--num-producers", type=int, default=int(os.getenv("NUM_PRODUCERS", "3")))
-    p.add_argument("--rooms-per-producer", type=int, default=int(os.getenv("ROOMS_PER_PRODUCER", "6")))
+    p.add_argument("--rooms-per-producer", type=int, default=int(os.getenv("ROOMS_PER_PRODUCER", "24")))
     p.add_argument("--room-seed", type=int, default=int(os.getenv("ROOM_SEED", "42")))
 
     return p.parse_args()

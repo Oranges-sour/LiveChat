@@ -35,6 +35,8 @@ MYSQL_PASS = os.getenv("MYSQL_PASS", "")
 
 # 你要写入的表（示例：每10分钟每房间 toxic_ratio + msg_cnt）
 OUT_TABLE = os.getenv("OUT_TABLE", "room_toxic_10m")
+OUT_TOPN_TABLE = os.getenv("OUT_TOPN_TABLE", "room_toxic_topn_10m")
+TOPN = int(os.getenv("TOPN", "10"))
 
 
 # =========================
@@ -80,13 +82,16 @@ def main():
 
     # 假设你 Kafka value 是 JSON，至少包含：event_time, room_id, text
     # 你按你现有 producer 的 schema 改这里即可
-    json_schema = "event_time TIMESTAMP, room_id STRING, user_id STRING, text STRING"
+    json_schema = (
+        "event_time TIMESTAMP, room_id STRING, user_id STRING, msg_id BIGINT, text STRING"
+    )
 
     df = (
         raw.select(F.from_json(F.col("value").cast("string"), json_schema).alias("j"))
         .select("j.*")
         .withColumn("event_time", F.col("event_time").cast("timestamp"))
         .withColumn("room_id", F.col("room_id").cast("string"))
+        .withColumn("msg_id", F.col("msg_id").cast("long"))
         .withColumn("text", F.col("text").cast("string"))
         .filter(F.col("event_time").isNotNull() & F.col("room_id").isNotNull())
     )
@@ -120,7 +125,49 @@ def main():
         )
     )
 
-    # 4) foreachBatch 写 MySQL
+    # 4) 10分钟窗口 topN 毒性文本
+    topn10m = (
+        scored.withWatermark("event_time", "10 seconds")
+        .filter(F.col("toxic_label") == F.lit(1))
+        .groupBy(F.window("event_time", "10 minutes").alias("w"), F.col("room_id"))
+        .agg(
+            F.slice(
+                F.sort_array(
+                    F.collect_list(
+                        F.struct(
+                            F.col("toxicity_score").alias("toxicity_score"),
+                            F.col("event_time").alias("event_time"),
+                            F.col("user_id").alias("user_id"),
+                            F.col("msg_id").alias("msg_id"),
+                            F.col("text").alias("text"),
+                        )
+                    ),
+                    False,
+                ),
+                1,
+                TOPN,
+            ).alias("topn")
+        )
+        .select(
+            F.col("w.start").alias("window_start"),
+            F.col("w.end").alias("window_end"),
+            "room_id",
+            F.posexplode("topn").alias("pos", "item"),
+        )
+        .select(
+            "window_start",
+            "window_end",
+            "room_id",
+            (F.col("pos") + F.lit(1)).cast("int").alias("rank_in_window"),
+            F.col("item.event_time").alias("event_time"),
+            F.col("item.user_id").alias("user_id"),
+            F.col("item.msg_id").alias("msg_id"),
+            F.col("item.toxicity_score").alias("toxicity_score"),
+            F.col("item.text").alias("text"),
+        )
+    )
+
+    # 5) foreachBatch 写 MySQL
     jdbc_url = f"jdbc:mysql://{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DB}?useUnicode=true&characterEncoding=utf8&useSSL=false"
 
     def write_to_mysql(batch_df, batch_id: int):
@@ -135,7 +182,19 @@ def main():
             .save()
         )
 
-    q = (
+    def write_topn_to_mysql(batch_df, batch_id: int):
+        (
+            batch_df.write.format("jdbc")
+            .option("url", jdbc_url)
+            .option("dbtable", OUT_TOPN_TABLE)
+            .option("user", MYSQL_USER)
+            .option("password", MYSQL_PASS)
+            .option("driver", "com.mysql.cj.jdbc.Driver")
+            .mode("append")
+            .save()
+        )
+
+    q_agg = (
         agg10m.writeStream.outputMode(
             "update"
         )  # 窗口聚合一般用 update/append；看你的 watermark/需求
@@ -145,7 +204,15 @@ def main():
         .start()
     )
 
-    q.awaitTermination()
+    q_topn = (
+        topn10m.writeStream.outputMode("update")
+        .foreachBatch(write_topn_to_mysql)
+        .option("checkpointLocation", "/tmp/chk/toxicity_topn_10m")
+        .trigger(processingTime="1 seconds")
+        .start()
+    )
+
+    spark.streams.awaitAnyTermination()
 
 
 if __name__ == "__main__":
