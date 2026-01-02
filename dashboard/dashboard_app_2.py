@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+import os
+from datetime import datetime
+from typing import Any, Dict, List
+
+import pymysql
+from flask import Flask, jsonify, request, Response
+
+app = Flask(__name__)
+
+DB_HOST = os.getenv("MYSQL_HOST", "127.0.0.1")
+DB_PORT = int(os.getenv("MYSQL_PORT", "3306"))
+DB_USER = os.getenv("MYSQL_USER", "root")
+DB_PASS = os.getenv("MYSQL_PASSWORD", "")
+DB_NAME = os.getenv("MYSQL_DB", "twitch_dashboard")
+DB_TABLE_AGG = os.getenv("MYSQL_TABLE_AGG", "room_toxic_10m")
+DB_TABLE_TOPN = os.getenv("MYSQL_TABLE_TOPN", "room_toxic_topn_10m")
+
+
+def get_conn():
+    return pymysql.connect(
+        host=DB_HOST,
+        port=DB_PORT,
+        user=DB_USER,
+        password=DB_PASS,
+        database=DB_NAME,
+        cursorclass=pymysql.cursors.DictCursor,
+        autocommit=True,
+    )
+
+
+def fetch_latest_rooms(limit: int = 10) -> List[Dict[str, Any]]:
+    sql = f"""
+        SELECT room_id, msg_cnt_10m, toxic_cnt_10m, toxic_ratio_10m, toxicity_avg_10m,
+               window_start, window_end
+        FROM `{DB_TABLE_AGG}`
+        WHERE window_start = (SELECT MAX(window_start) FROM `{DB_TABLE_AGG}`)
+        ORDER BY toxic_ratio_10m DESC
+        LIMIT %s
+    """
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, (limit,))
+            return cur.fetchall()
+
+
+def fetch_room_series(room_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+    sql = f"""
+        SELECT window_start, window_end, msg_cnt_10m, toxic_cnt_10m,
+               toxic_ratio_10m, toxicity_avg_10m
+        FROM `{DB_TABLE_AGG}`
+        WHERE room_id = %s
+        ORDER BY window_start DESC
+        LIMIT %s
+    """
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, (room_id, limit))
+            rows = cur.fetchall()
+    return list(reversed(rows))
+
+
+def fetch_rooms(limit: int = 50) -> List[str]:
+    sql = f"""
+        SELECT DISTINCT room_id
+        FROM `{DB_TABLE_AGG}`
+        ORDER BY room_id ASC
+        LIMIT %s
+    """
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, (limit,))
+            rows = cur.fetchall()
+    return [r["room_id"] for r in rows]
+
+
+def fetch_latest_topn(room_id: str, limit: int = 10) -> List[Dict[str, Any]]:
+    sql = f"""
+        SELECT window_start, window_end, event_time, user_id, msg_id,
+               toxicity_score, text
+        FROM `{DB_TABLE_TOPN}`
+        WHERE room_id = %s
+          AND window_start = (
+            SELECT MAX(window_start)
+            FROM `{DB_TABLE_TOPN}`
+            WHERE room_id = %s
+          )
+        ORDER BY toxicity_score DESC
+        LIMIT %s
+    """
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, (room_id, room_id, limit))
+            return cur.fetchall()
+
+
+@app.route("/")
+def index() -> Response:
+    html = """
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Twitch 毒性文本看板</title>
+  <style>
+    :root {
+      --bg: #0f1116;
+      --panel: #161b24;
+      --text: #eef1f6;
+      --muted: #9aa4b2;
+      --accent: #ff6b6b;
+      --accent-2: #7bdff6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Source Sans 3", "Noto Sans SC", system-ui, -apple-system, Segoe UI, sans-serif;
+      background: radial-gradient(800px 400px at 15% -10%, #2b1f2b 0%, transparent 60%),
+                  radial-gradient(700px 300px at 95% 10%, #12323a 0%, transparent 55%),
+                  var(--bg);
+      color: var(--text);
+    }
+    header {
+      padding: 24px 28px 10px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 24px;
+      letter-spacing: 0.5px;
+    }
+    .sub {
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+      padding: 12px 20px 16px;
+    }
+    @media (min-width: 980px) {
+      .grid { grid-template-columns: 1fr 1.3fr; align-items: stretch; }
+    }
+    .stack {
+      display: grid;
+      gap: 12px;
+    }
+    .card {
+      background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(255,255,255,0.02));
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 16px;
+      padding: 12px 14px 10px;
+      backdrop-filter: blur(8px);
+      min-height: 200px;
+    }
+    .card h2 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      color: var(--muted);
+      letter-spacing: 0.4px;
+    }
+    .toolbar {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+    select {
+      background: #101525;
+      color: var(--text);
+      border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 8px;
+      padding: 6px 10px;
+    }
+    .pill {
+      font-size: 12px;
+      color: #121316;
+      background: linear-gradient(120deg, var(--accent), #ffd3a3);
+      padding: 4px 8px;
+      border-radius: 999px;
+    }
+    .meta {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      color: var(--muted);
+      font-size: 12px;
+      margin-top: 4px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    thead {
+      color: var(--muted);
+      text-align: left;
+    }
+    th, td {
+      padding: 6px 8px;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+      vertical-align: top;
+    }
+    tbody tr:hover {
+      background: rgba(255,255,255,0.03);
+    }
+    .text-cell {
+      max-width: 360px;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>毒性文本监控</h1>
+    <div class="sub">MySQL -> dashboard（每 10 分钟窗口聚合 + TopN）</div>
+  </header>
+  <section class="grid">
+    <div class="stack">
+      <div class="card">
+        <h2>最新窗口 毒性占比 Top 房间</h2>
+        <canvas id="ratioChart" height="140"></canvas>
+        <div class="meta">
+          <span class="pill" id="windowTime">--</span>
+          <span>自动刷新：5 秒</span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>房间毒性趋势</h2>
+        <div class="toolbar">
+          <label for="roomSelect" class="sub">选择房间</label>
+          <select id="roomSelect"></select>
+        </div>
+        <canvas id="seriesChart" height="180"></canvas>
+      </div>
+    </div>
+    <div class="card">
+      <h2>最新窗口 Top 毒性文本</h2>
+      <div class="toolbar">
+        <label for="roomSelect2" class="sub">选择房间</label>
+        <select id="roomSelect2"></select>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>用户</th>
+            <th>分数</th>
+            <th>文本</th>
+          </tr>
+        </thead>
+        <tbody id="topnBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script>
+    const ratioCtx = document.getElementById('ratioChart').getContext('2d');
+    const seriesCtx = document.getElementById('seriesChart').getContext('2d');
+    const windowTimeEl = document.getElementById('windowTime');
+    const roomSelect = document.getElementById('roomSelect');
+    const roomSelect2 = document.getElementById('roomSelect2');
+    const topnBody = document.getElementById('topnBody');
+
+    const ratioChart = new Chart(ratioCtx, {
+      type: 'bar',
+      data: { labels: [], datasets: [{ label: '毒性占比', data: [], backgroundColor: '#ff6b6b' }] },
+      options: {
+        responsive: true,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { color: '#9aa4b2' } },
+          y: { ticks: { color: '#9aa4b2' }, grid: { color: 'rgba(255,255,255,0.08)' }, min: 0, max: 1 }
+        }
+      }
+    });
+
+    const seriesChart = new Chart(seriesCtx, {
+      type: 'line',
+      data: {
+        labels: [],
+        datasets: [
+          { label: '毒性占比', data: [], borderColor: '#ff6b6b', backgroundColor: 'rgba(255,107,107,0.15)', fill: true, tension: 0.3 },
+          { label: '平均毒性', data: [], borderColor: '#7bdff6', backgroundColor: 'rgba(123,223,246,0.1)', fill: true, tension: 0.3 }
+        ]
+      },
+      options: {
+        responsive: true,
+        plugins: { legend: { labels: { color: '#9aa4b2' } } },
+        scales: {
+          x: { ticks: { color: '#9aa4b2' } },
+          y: { ticks: { color: '#9aa4b2' }, grid: { color: 'rgba(255,255,255,0.08)' }, min: 0, max: 1 }
+        }
+      }
+    });
+
+    async function fetchJSON(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('Network error');
+      return res.json();
+    }
+
+    async function refreshTop() {
+      const data = await fetchJSON('/api/latest_rooms');
+      const labels = data.items.map(x => x.room_id);
+      const values = data.items.map(x => x.toxic_ratio_10m);
+      ratioChart.data.labels = labels;
+      ratioChart.data.datasets[0].data = values;
+      ratioChart.update();
+      windowTimeEl.textContent = data.window_range || '--';
+
+      if (roomSelect.options.length === 0 && labels.length > 0) {
+        roomSelect.innerHTML = labels.map(r => `<option value="${r}">${r}</option>`).join('');
+        roomSelect.value = labels[0];
+        await refreshSeries();
+      }
+    }
+
+    async function refreshRooms() {
+      const data = await fetchJSON('/api/rooms');
+      const current = roomSelect.value;
+      roomSelect.innerHTML = data.rooms.map(r => `<option value="${r}">${r}</option>`).join('');
+      if (current && data.rooms.includes(current)) {
+        roomSelect.value = current;
+      }
+
+      const current2 = roomSelect2.value;
+      roomSelect2.innerHTML = data.rooms.map(r => `<option value="${r}">${r}</option>`).join('');
+      if (current2 && data.rooms.includes(current2)) {
+        roomSelect2.value = current2;
+      } else if (data.rooms.length > 0) {
+        roomSelect2.value = data.rooms[0];
+      }
+    }
+
+    async function refreshSeries() {
+      const roomId = roomSelect.value;
+      if (!roomId) return;
+      const data = await fetchJSON(`/api/room_series?room_id=${encodeURIComponent(roomId)}`);
+      seriesChart.data.labels = data.items.map(x => x.window_start);
+      seriesChart.data.datasets[0].data = data.items.map(x => x.toxic_ratio_10m);
+      seriesChart.data.datasets[1].data = data.items.map(x => x.toxicity_avg_10m);
+      seriesChart.update();
+    }
+
+    async function refreshTopn() {
+      const roomId = roomSelect2.value;
+      if (!roomId) return;
+      const data = await fetchJSON(`/api/latest_topn?room_id=${encodeURIComponent(roomId)}`);
+      topnBody.innerHTML = data.items.map(x => `
+        <tr>
+          <td>${x.event_time || '--'}</td>
+          <td>${x.user_id || '--'}</td>
+          <td>${Number(x.toxicity_score).toFixed(3)}</td>
+          <td class="text-cell">${x.text || ''}</td>
+        </tr>
+      `).join('');
+    }
+
+    roomSelect.addEventListener('change', refreshSeries);
+    roomSelect2.addEventListener('change', refreshTopn);
+
+    async function tick() {
+      try {
+        await refreshTop();
+        await refreshRooms();
+        await refreshSeries();
+        await refreshTopn();
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    tick();
+    setInterval(tick, 5000);
+  </script>
+</body>
+</html>
+    """
+    return Response(html, mimetype="text/html")
+
+
+@app.route("/api/latest_rooms")
+def api_latest_rooms():
+    try:
+        items = fetch_latest_rooms(limit=int(request.args.get("limit", 10)))
+        if items:
+            ws = items[0]["window_start"]
+            we = items[0]["window_end"]
+            window_range = f"{ws} ~ {we}"
+        else:
+            window_range = None
+        return jsonify({"items": items, "window_range": window_range})
+    except Exception as exc:
+        return jsonify({"error": str(exc), "items": []}), 500
+
+
+@app.route("/api/room_series")
+def api_room_series():
+    room_id = request.args.get("room_id")
+    if not room_id:
+        return jsonify({"error": "room_id is required", "items": []}), 400
+    try:
+        items = fetch_room_series(room_id, limit=int(request.args.get("limit", 50)))
+        for item in items:
+            if isinstance(item.get("window_start"), datetime):
+                item["window_start"] = item["window_start"].strftime("%H:%M")
+        return jsonify({"items": items})
+    except Exception as exc:
+        return jsonify({"error": str(exc), "items": []}), 500
+
+
+@app.route("/api/rooms")
+def api_rooms():
+    try:
+        rooms = fetch_rooms(limit=int(request.args.get("limit", 50)))
+        return jsonify({"rooms": rooms})
+    except Exception as exc:
+        return jsonify({"error": str(exc), "rooms": []}), 500
+
+
+@app.route("/api/latest_topn")
+def api_latest_topn():
+    room_id = request.args.get("room_id")
+    if not room_id:
+        return jsonify({"error": "room_id is required", "items": []}), 400
+    try:
+        items = fetch_latest_topn(room_id, limit=int(request.args.get("limit", 10)))
+        for item in items:
+            if isinstance(item.get("event_time"), datetime):
+                item["event_time"] = item["event_time"].strftime("%H:%M:%S")
+        return jsonify({"items": items})
+    except Exception as exc:
+        return jsonify({"error": str(exc), "items": []}), 500
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.getenv("DASH_PORT", "9974")), debug=True)
