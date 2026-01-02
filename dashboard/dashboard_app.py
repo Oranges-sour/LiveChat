@@ -10,8 +10,8 @@ app = Flask(__name__)
 
 DB_HOST = os.getenv("MYSQL_HOST", "127.0.0.1")
 DB_PORT = int(os.getenv("MYSQL_PORT", "3306"))
-DB_USER = os.getenv("MYSQL_USER", "dashboard")
-DB_PASS = os.getenv("MYSQL_PASSWORD", "dashboard")
+DB_USER = os.getenv("MYSQL_USER", "root")
+DB_PASS = os.getenv("MYSQL_PASSWORD", "")
 DB_NAME = os.getenv("MYSQL_DB", "twitch_dashboard")
 DB_TABLE = os.getenv("MYSQL_TABLE", "room_msg_cnt_10m")
 
@@ -317,7 +317,7 @@ def index() -> Response:
     }
 
     tick();
-    setInterval(tick, 1000);
+    setInterval(tick, 5000);
   </script>
 </body>
 </html>

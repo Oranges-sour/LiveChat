@@ -151,7 +151,6 @@ services:
     image: apache/spark:3.5.3
     platform: linux/arm64
     container_name: spark-job-1
-    build: ./spark
     # depends_on: [spark-master, kafka, namenode, hive-server2, elasticsearch]
     depends_on: [spark-master, kafka, namenode]
     volumes:
@@ -164,6 +163,7 @@ services:
       mkdir -p /tmp/ivy;
       /opt/spark/bin/spark-submit
       --master spark://spark-master:7077
+      --total-executor-cores 2
       --conf spark.jars.ivy=/opt/ivy-cache
       --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.kafka:kafka-clients:3.5.1,com.mysql:mysql-connector-j:8.3.0
       /opt/spark-apps/stream_job_1.py
@@ -187,6 +187,7 @@ services:
       mkdir -p /tmp/ivy;
       /opt/spark/bin/spark-submit
       --master spark://spark-master:7077
+      --total-executor-cores 2
       --conf spark.jars.ivy=/opt/ivy-cache
       --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.kafka:kafka-clients:3.5.1,com.mysql:mysql-connector-j:8.3.0
       /opt/spark-apps/stream_job_2.py

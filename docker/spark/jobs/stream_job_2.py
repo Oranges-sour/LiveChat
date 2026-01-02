@@ -22,8 +22,8 @@ MYSQL_HOST = os.getenv(
 )  # 容器访问宿主机 MySQL :contentReference[oaicite:3]{index=3}
 MYSQL_PORT = os.getenv("MYSQL_PORT", "3306")
 MYSQL_DB = os.getenv("MYSQL_DB", "twitch_dashboard")
-MYSQL_USER = os.getenv("MYSQL_USER", "dashboard")
-MYSQL_PASS = os.getenv("MYSQL_PASS", "123456!")
+MYSQL_USER = os.getenv("MYSQL_USER", "root")
+MYSQL_PASS = os.getenv("MYSQL_PASS", "")
 
 # 你要写入的表（示例：每10分钟每房间 toxic_ratio + msg_cnt）
 OUT_TABLE = os.getenv("OUT_TABLE", "room_toxic_10m")
@@ -102,7 +102,7 @@ def main():
 
     # 3) 10分钟窗口聚合（每房间：msg_cnt、toxic_cnt、toxic_ratio）
     agg10m = (
-        scored.withWatermark("event_time", "30 minutes")
+        scored.withWatermark("event_time", "10 seconds")
         .groupBy(F.window("event_time", "10 minutes").alias("w"), F.col("room_id"))
         .agg(
             F.count(F.lit(1)).alias("msg_cnt_10m"),
@@ -145,7 +145,7 @@ def main():
         )  # 窗口聚合一般用 update/append；看你的 watermark/需求
         .foreachBatch(write_to_mysql)
         .option("checkpointLocation", "/tmp/chk/toxicity_10m")
-        .trigger(processingTime="30 seconds")
+        .trigger(processingTime="1 seconds")
         .start()
     )
 

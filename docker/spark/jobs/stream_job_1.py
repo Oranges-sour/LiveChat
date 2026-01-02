@@ -108,8 +108,8 @@ def write_to_mysql(batch_df, _):
             ),
         )
         .option("dbtable", os.getenv("MYSQL_TABLE", "room_msg_cnt_10m"))
-        .option("user", os.getenv("MYSQL_USER", "dashboard"))
-        .option("password", os.getenv("MYSQL_PASSWORD", "123456!"))
+        .option("user", os.getenv("MYSQL_USER", "root"))
+        .option("password", os.getenv("MYSQL_PASSWORD", ""))
         .option("driver", "com.mysql.cj.jdbc.Driver")
         .save()
     )
