@@ -113,7 +113,7 @@ services:
       "
 
   spark-worker-1:
-    image: apache/spark:3.5.3
+    build: ./spark
     platform: linux/arm64
     container_name: spark-worker-1
     environment:
@@ -130,7 +130,7 @@ services:
       "
 
   spark-worker-2:
-    image: apache/spark:3.5.3
+    build: ./spark
     platform: linux/arm64
     container_name: spark-worker-2
     environment:

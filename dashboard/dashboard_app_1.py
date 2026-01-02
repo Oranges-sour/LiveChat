@@ -127,23 +127,27 @@ def index() -> Response:
     .grid {
       display: grid;
       grid-template-columns: 1fr;
-      gap: 18px;
-      padding: 16px 28px 28px;
+      gap: 12px;
+      padding: 12px 20px 16px;
     }
     @media (min-width: 980px) {
-      .grid { grid-template-columns: 1.2fr 1fr; }
+      .grid { grid-template-columns: 1fr 1.25fr; align-items: stretch; }
+    }
+    .stack {
+      display: grid;
+      gap: 12px;
     }
     .card {
       background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(255,255,255,0.02));
       border: 1px solid rgba(255,255,255,0.08);
       border-radius: 16px;
-      padding: 16px 18px 12px;
+      padding: 12px 14px 10px;
       backdrop-filter: blur(8px);
-      min-height: 320px;
+      min-height: 200px;
     }
     .card h2 {
-      margin: 0 0 12px;
-      font-size: 16px;
+      margin: 0 0 8px;
+      font-size: 14px;
       color: var(--muted);
       letter-spacing: 0.4px;
     }
@@ -151,7 +155,7 @@ def index() -> Response:
       display: flex;
       gap: 10px;
       align-items: center;
-      margin-bottom: 8px;
+      margin-bottom: 6px;
     }
     select {
       background: #101525;
@@ -173,7 +177,7 @@ def index() -> Response:
       align-items: center;
       color: var(--muted);
       font-size: 12px;
-      margin-top: 6px;
+      margin-top: 4px;
     }
   </style>
 </head>
@@ -183,12 +187,21 @@ def index() -> Response:
     <div class="sub">MySQL -> dashboard（每 10 分钟窗口聚合）</div>
   </header>
   <section class="grid">
-    <div class="card">
-      <h2>最新窗口 Top 房间</h2>
-      <canvas id="topChart" height="260"></canvas>
-      <div class="meta">
-        <span class="pill" id="windowTime">--</span>
-        <span>自动刷新：5 秒</span>
+    <div class="stack">
+      <div class="card">
+        <h2>最新窗口 Top 房间</h2>
+        <canvas id="topChart" height="140"></canvas>
+        <div class="meta">
+          <span class="pill" id="windowTime">--</span>
+          <span>自动刷新：5 秒</span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>总弹幕 Top 房间</h2>
+        <canvas id="totalChart" height="140"></canvas>
+        <div class="meta">
+          <span>按历史累计排序</span>
+        </div>
       </div>
     </div>
     <div class="card">
@@ -197,16 +210,7 @@ def index() -> Response:
         <label for="roomSelect" class="sub">选择房间</label>
         <select id="roomSelect"></select>
       </div>
-      <canvas id="seriesChart" height="260"></canvas>
-    </div>
-  </section>
-  <section class="grid">
-    <div class="card">
-      <h2>总弹幕 Top 房间</h2>
-      <canvas id="totalChart" height="260"></canvas>
-      <div class="meta">
-        <span>按历史累计排序</span>
-      </div>
+      <canvas id="seriesChart" height="220"></canvas>
     </div>
   </section>
 

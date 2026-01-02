@@ -2,6 +2,14 @@
 import os
 import pandas as pd
 from typing import Iterator
+import joblib
+import sys
+
+print(sys.version)  # 版本信息
+print(sys.prefix)  # 环境前缀（虚拟环境/conda 很有用）
+print(sys.base_prefix)  # 基础 Python 前缀（用来判断是否在 venv）
+print(sys.executable)
+print(sys.path)
 
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
@@ -30,20 +38,9 @@ OUT_TABLE = os.getenv("OUT_TABLE", "room_toxic_10m")
 
 
 # =========================
-# Executor 端懒加载模型（每个 Python worker 只加载一次）
+# 模型加载（每个 Python worker 初始化时加载一次）
 # =========================
-_model_obj = None
-
-
-def get_model():
-    global _model_obj
-    if _model_obj is None:
-        import joblib
-
-        obj = joblib.load(MODEL_PATH)
-        # obj: {"pipeline":..., "isotonic":...}
-        _model_obj = obj
-    return _model_obj
+MODEL_OBJ = joblib.load(MODEL_PATH)
 
 
 # =========================
@@ -53,9 +50,8 @@ def get_model():
 # =========================
 @F.pandas_udf(DoubleType())
 def toxicity_score_udf(text_col: pd.Series) -> pd.Series:
-    obj = get_model()
-    pipe = obj["pipeline"]
-    iso = obj.get("isotonic", None)
+    pipe = MODEL_OBJ["pipeline"]
+    iso = MODEL_OBJ.get("isotonic", None)
 
     # 清洗：避免 None
     x = text_col.fillna("").astype(str).values
