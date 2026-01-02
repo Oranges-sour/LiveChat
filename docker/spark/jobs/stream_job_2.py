@@ -74,180 +74,174 @@ def toxicity_score_udf(text_col: pd.Series) -> pd.Series:
     return p
 
 
-def main():
-    spark = SparkSession.builder.appName("twitch-toxicity-streaming").getOrCreate()
-    spark.sparkContext.setLogLevel("WARN")
+spark = SparkSession.builder.appName("twitch-toxicity-streaming").getOrCreate()
+spark.sparkContext.setLogLevel("WARN")
 
-    # 1) 读 Kafka
-    raw = (
-        spark.readStream.format("kafka")
-        .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP)
-        .option("subscribe", KAFKA_TOPIC)
-        .option("startingOffsets", "latest")
-        .load()
+# 1) 读 Kafka
+raw = (
+    spark.readStream.format("kafka")
+    .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP)
+    .option("subscribe", KAFKA_TOPIC)
+    .option("startingOffsets", "earliest")
+    .load()
+)
+
+# Kafka value 是 JSON
+json_schema = (
+    "event_time BIGINT, room_id STRING, user_id STRING, msg_id BIGINT, text STRING"
+)
+
+df = (
+    raw.select(F.from_json(F.col("value").cast("string"), json_schema).alias("j"))
+    .select("j.*")
+    .withColumn(
+        "event_time",
+        F.to_timestamp(F.from_unixtime(F.col("event_time") / F.lit(1000.0))),
     )
+    .withColumn("room_id", F.col("room_id").cast("string"))
+    .withColumn("msg_id", F.col("msg_id").cast("long"))
+    .withColumn("text", F.col("text").cast("string"))
+    .filter(F.col("event_time").isNotNull() & F.col("room_id").isNotNull())
+)
 
-    # 假设你 Kafka value 是 JSON，至少包含：event_time, room_id, text
-    # 你按你现有 producer 的 schema 改这里即可
-    json_schema = (
-        "event_time BIGINT, room_id STRING, user_id STRING, msg_id BIGINT, text STRING"
+# 2) 在线推理：toxicity_score + label
+scored = df.withColumn(
+    "toxicity_score", toxicity_score_udf(F.col("text"))
+).withColumn("toxic_label", (F.col("toxicity_score") >= F.lit(0.5)).cast("int"))
+
+# 3) 10分钟窗口聚合（每房间：msg_cnt、toxic_cnt、toxic_ratio）
+agg10m = (
+    scored.withWatermark("event_time", "10 seconds")
+    .groupBy(F.window("event_time", "10 minutes").alias("w"), F.col("room_id"))
+    .agg(
+        F.count(F.lit(1)).alias("msg_cnt_10m"),
+        F.sum(F.col("toxic_label")).alias("toxic_cnt_10m"),
+        F.avg(F.col("toxicity_score")).alias("toxicity_avg_10m"),
     )
-
-    df = (
-        raw.select(F.from_json(F.col("value").cast("string"), json_schema).alias("j"))
-        .select("j.*")
-        .withColumn(
-            "event_time",
-            F.to_timestamp(F.from_unixtime(F.col("event_time") / F.lit(1000.0))),
-        )
-        .withColumn("room_id", F.col("room_id").cast("string"))
-        .withColumn("msg_id", F.col("msg_id").cast("long"))
-        .withColumn("text", F.col("text").cast("string"))
-        .filter(F.col("event_time").isNotNull() & F.col("room_id").isNotNull())
+    .withColumn(
+        "toxic_ratio_10m",
+        (F.col("toxic_cnt_10m") / F.col("msg_cnt_10m")).cast("double"),
     )
-
-    # 2) 在线推理：toxicity_score + label
-    scored = df.withColumn(
-        "toxicity_score", toxicity_score_udf(F.col("text"))
-    ).withColumn("toxic_label", (F.col("toxicity_score") >= F.lit(0.5)).cast("int"))
-
-    # 3) 10分钟窗口聚合（每房间：msg_cnt、toxic_cnt、toxic_ratio）
-    agg10m = (
-        scored.withWatermark("event_time", "10 seconds")
-        .groupBy(F.window("event_time", "10 minutes").alias("w"), F.col("room_id"))
-        .agg(
-            F.count(F.lit(1)).alias("msg_cnt_10m"),
-            F.sum(F.col("toxic_label")).alias("toxic_cnt_10m"),
-            F.avg(F.col("toxicity_score")).alias("toxicity_avg_10m"),
-        )
-        .withColumn(
-            "toxic_ratio_10m",
-            (F.col("toxic_cnt_10m") / F.col("msg_cnt_10m")).cast("double"),
-        )
-        .select(
-            F.col("w.start").alias("window_start"),
-            F.col("w.end").alias("window_end"),
-            "room_id",
-            "msg_cnt_10m",
-            "toxic_cnt_10m",
-            "toxic_ratio_10m",
-            "toxicity_avg_10m",
-        )
+    .select(
+        F.col("w.start").alias("window_start"),
+        F.col("w.end").alias("window_end"),
+        "room_id",
+        "msg_cnt_10m",
+        "toxic_cnt_10m",
+        "toxic_ratio_10m",
+        "toxicity_avg_10m",
     )
+)
 
-    # 4) 10分钟窗口 topN 毒性文本
-    topn10m = (
-        scored.withWatermark("event_time", "10 seconds")
-        .filter(F.col("toxic_label") == F.lit(1))
-        .groupBy(F.window("event_time", "10 minutes").alias("w"), F.col("room_id"))
-        .agg(
-            F.slice(
-                F.sort_array(
-                    F.collect_list(
-                        F.struct(
-                            F.col("toxicity_score").alias("toxicity_score"),
-                            F.col("event_time").alias("event_time"),
-                            F.col("user_id").alias("user_id"),
-                            F.col("msg_id").alias("msg_id"),
-                            F.col("text").alias("text"),
-                        )
-                    ),
-                    False,
+# 4) 10分钟窗口 topN 毒性文本
+topn10m = (
+    scored.withWatermark("event_time", "10 seconds")
+    .filter(F.col("toxic_label") == F.lit(1))
+    .groupBy(F.window("event_time", "10 minutes").alias("w"), F.col("room_id"))
+    .agg(
+        F.slice(
+            F.sort_array(
+                F.collect_list(
+                    F.struct(
+                        F.col("toxicity_score").alias("toxicity_score"),
+                        F.col("event_time").alias("event_time"),
+                        F.col("user_id").alias("user_id"),
+                        F.col("msg_id").alias("msg_id"),
+                        F.col("text").alias("text"),
+                    )
                 ),
-                1,
-                TOPN,
-            ).alias("topn")
-        )
-        .select(
-            F.col("w.start").alias("window_start"),
-            F.col("w.end").alias("window_end"),
-            "room_id",
-            F.posexplode("topn").alias("pos", "item"),
-        )
-        .select(
-            "window_start",
-            "window_end",
-            "room_id",
-            (F.col("pos") + F.lit(1)).cast("int").alias("rank_in_window"),
-            F.col("item.event_time").alias("event_time"),
-            F.col("item.user_id").alias("user_id"),
-            F.col("item.msg_id").alias("msg_id"),
-            F.col("item.toxicity_score").alias("toxicity_score"),
-            F.col("item.text").alias("text"),
-        )
+                False,
+            ),
+            1,
+            TOPN,
+        ).alias("topn")
+    )
+    .select(
+        F.col("w.start").alias("window_start"),
+        F.col("w.end").alias("window_end"),
+        "room_id",
+        F.posexplode("topn").alias("pos", "item"),
+    )
+    .select(
+        "window_start",
+        "window_end",
+        "room_id",
+        (F.col("pos") + F.lit(1)).cast("int").alias("rank_in_window"),
+        F.col("item.event_time").alias("event_time"),
+        F.col("item.user_id").alias("user_id"),
+        F.col("item.msg_id").alias("msg_id"),
+        F.col("item.toxicity_score").alias("toxicity_score"),
+        F.col("item.text").alias("text"),
+    )
+)
+
+# 5) foreachBatch 写 MySQL
+jdbc_url = f"jdbc:mysql://{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DB}?useUnicode=true&characterEncoding=utf8&useSSL=false"
+
+def write_to_mysql(batch_df, batch_id: int):
+    batch_cnt = batch_df.count()
+    if batch_cnt == 0:
+        logger.info("foreachBatch empty batch")
+        return
+    max_window_end = batch_df.selectExpr("max(window_end) as max_window_end").collect()
+    max_window_end_value = max_window_end[0]["max_window_end"] if max_window_end else None
+    current_event_time = (
+        max_window_end_value.isoformat() if max_window_end_value else "n/a"
+    )
+    logger.info("foreachBatch rows=%d", batch_cnt)
+    logger.info("foreachBatch current_event_time=%s", current_event_time)
+    (
+        batch_df.write.format("jdbc")
+        .option("url", jdbc_url)
+        .option("dbtable", OUT_TABLE)
+        .option("user", MYSQL_USER)
+        .option("password", MYSQL_PASS)
+        .option("driver", "com.mysql.cj.jdbc.Driver")
+        .mode("append")
+        .save()
     )
 
-    # 5) foreachBatch 写 MySQL
-    jdbc_url = f"jdbc:mysql://{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DB}?useUnicode=true&characterEncoding=utf8&useSSL=false"
-
-    def write_to_mysql(batch_df, batch_id: int):
-        batch_cnt = batch_df.count()
-        if batch_cnt == 0:
-            logger.info("foreachBatch empty batch")
-            return
-        max_window_end = batch_df.selectExpr("max(window_end) as max_window_end").collect()
-        max_window_end_value = max_window_end[0]["max_window_end"] if max_window_end else None
-        current_event_time = (
-            max_window_end_value.isoformat() if max_window_end_value else "n/a"
-        )
-        logger.info("foreachBatch rows=%d", batch_cnt)
-        logger.info("foreachBatch current_event_time=%s", current_event_time)
-        (
-            batch_df.write.format("jdbc")
-            .option("url", jdbc_url)
-            .option("dbtable", OUT_TABLE)
-            .option("user", MYSQL_USER)
-            .option("password", MYSQL_PASS)
-            .option("driver", "com.mysql.cj.jdbc.Driver")
-            .mode("append")
-            .save()
-        )
-
-    def write_topn_to_mysql(batch_df, batch_id: int):
-        batch_cnt = batch_df.count()
-        if batch_cnt == 0:
-            logger.info("foreachBatch(topn) empty batch")
-            return
-        max_window_end = batch_df.selectExpr("max(window_end) as max_window_end").collect()
-        max_window_end_value = max_window_end[0]["max_window_end"] if max_window_end else None
-        current_event_time = (
-            max_window_end_value.isoformat() if max_window_end_value else "n/a"
-        )
-        logger.info("foreachBatch(topn) rows=%d", batch_cnt)
-        logger.info("foreachBatch(topn) current_event_time=%s", current_event_time)
-        (
-            batch_df.write.format("jdbc")
-            .option("url", jdbc_url)
-            .option("dbtable", OUT_TOPN_TABLE)
-            .option("user", MYSQL_USER)
-            .option("password", MYSQL_PASS)
-            .option("driver", "com.mysql.cj.jdbc.Driver")
-            .mode("append")
-            .save()
-        )
-
-    q_agg = (
-        agg10m.writeStream.outputMode(
-            "append"
-        )  # append 仅在窗口关闭后输出一次，避免重复写入
-        .foreachBatch(write_to_mysql)
-        .option("checkpointLocation", "/opt/spark-apps/checkpoints/job2/toxicity_10m")
-        .trigger(processingTime="5 seconds")
-        .start()
+def write_topn_to_mysql(batch_df, batch_id: int):
+    batch_cnt = batch_df.count()
+    if batch_cnt == 0:
+        logger.info("foreachBatch(topn) empty batch")
+        return
+    max_window_end = batch_df.selectExpr("max(window_end) as max_window_end").collect()
+    max_window_end_value = max_window_end[0]["max_window_end"] if max_window_end else None
+    current_event_time = (
+        max_window_end_value.isoformat() if max_window_end_value else "n/a"
+    )
+    logger.info("foreachBatch(topn) rows=%d", batch_cnt)
+    logger.info("foreachBatch(topn) current_event_time=%s", current_event_time)
+    (
+        batch_df.write.format("jdbc")
+        .option("url", jdbc_url)
+        .option("dbtable", OUT_TOPN_TABLE)
+        .option("user", MYSQL_USER)
+        .option("password", MYSQL_PASS)
+        .option("driver", "com.mysql.cj.jdbc.Driver")
+        .mode("append")
+        .save()
     )
 
-    q_topn = (
-        topn10m.writeStream.outputMode("append")
-        .foreachBatch(write_topn_to_mysql)
-        .option(
-            "checkpointLocation", "/opt/spark-apps/checkpoints/job2/toxicity_topn_10m"
-        )
-        .trigger(processingTime="5 seconds")
-        .start()
+q_agg = (
+    agg10m.writeStream.outputMode(
+        "append"
+    )  # append 仅在窗口关闭后输出一次，避免重复写入
+    .foreachBatch(write_to_mysql)
+    .option("checkpointLocation", "/opt/spark-apps/checkpoints/job2/toxicity_10m")
+    .trigger(processingTime="5 seconds")
+    .start()
+)
+
+q_topn = (
+    topn10m.writeStream.outputMode("append")
+    .foreachBatch(write_topn_to_mysql)
+    .option(
+        "checkpointLocation", "/opt/spark-apps/checkpoints/job2/toxicity_topn_10m"
     )
+    .trigger(processingTime="5 seconds")
+    .start()
+)
 
-    spark.streams.awaitAnyTermination()
-
-
-if __name__ == "__main__":
-    main()
+spark.streams.awaitAnyTermination()

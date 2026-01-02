@@ -41,7 +41,7 @@ kafka_df = (
     spark.readStream.format("kafka")
     .option("kafka.bootstrap.servers", "kafka:19092")
     .option("subscribe", "twitchchat_events")
-    .option("startingOffsets", "latest")
+    .option("startingOffsets", "earliest")
     .load()
 )
 
