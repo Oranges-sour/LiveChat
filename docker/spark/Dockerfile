@@ -49,6 +49,7 @@ ENV MODEL_PATH="/opt/toxicity_tfidf_softlabel_lr_v2.joblib"
 COPY toxicity_tfidf_softlabel_lr_v2.joblib /opt/
 
 # Ensure spark user can read the env + model
-RUN chown -R spark:spark /opt/mamba /opt/toxicity_tfidf_softlabel_lr_v2.joblib
+RUN mkdir -p /opt/spark-apps/checkpoints \
+    && chown -R spark:spark /opt/mamba /opt/toxicity_tfidf_softlabel_lr_v2.joblib /opt/spark-apps
 
 USER spark

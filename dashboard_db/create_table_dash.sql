@@ -1,5 +1,14 @@
 USE twitch_dashboard;
 
+-- 测试元数据（由容器在开始时写入一行）
+CREATE TABLE IF NOT EXISTS dashboard_meta (
+  id              TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+  real_start_time DATETIME NOT NULL,
+  speedup         DOUBLE NOT NULL,
+  updated_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 -- 消息计数
 CREATE TABLE IF NOT EXISTS room_msg_cnt_10m (
   window_start DATETIME NOT NULL,

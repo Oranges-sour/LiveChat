@@ -63,6 +63,37 @@ services:
         --replication-factor 1
     restart: "no"
 
+  dashboard-meta-init:
+    image: mysql:8.3
+    platform: linux/arm64
+    container_name: dashboard-meta-init
+    environment:
+      - MYSQL_HOST=host.docker.internal
+      - MYSQL_PORT=3306
+      - MYSQL_USER=root
+      - MYSQL_PASSWORD=
+      - MYSQL_DB=twitch_dashboard
+      - META_SPEEDUP=120
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [bigdata_net]
+    entrypoint:
+      - bash
+      - -lc
+      - >
+        mysql
+        -h "$${MYSQL_HOST}"
+        -P "$${MYSQL_PORT}"
+        -u "$${MYSQL_USER}"
+        -p"$${MYSQL_PASSWORD}"
+        -D "$${MYSQL_DB}"
+        -e "INSERT INTO dashboard_meta (id, real_start_time, speedup)
+            VALUES (1, NOW(), $${META_SPEEDUP})
+            ON DUPLICATE KEY UPDATE
+              real_start_time=VALUES(real_start_time),
+              speedup=VALUES(speedup);"
+    restart: "no"
+
   # =========================
   # 3x Producers -> Kafka
   # =========================
@@ -120,9 +151,11 @@ services:
       - SPARK_MODE=worker
       - SPARK_MASTER_URL=spark://spark-master:7077
       - SPARK_WORKER_MEMORY=2G
-      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_CORES=4
     depends_on: [spark-master]
     networks: [bigdata_net]
+    volumes:
+      - ./spark/jobs:/opt/spark-apps
     command: >
       bash -lc "
       /opt/spark/sbin/start-worker.sh spark://spark-master:7077;
@@ -137,9 +170,11 @@ services:
       - SPARK_MODE=worker
       - SPARK_MASTER_URL=spark://spark-master:7077
       - SPARK_WORKER_MEMORY=2G
-      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_CORES=4
     depends_on: [spark-master]
     networks: [bigdata_net]
+    volumes:
+      - ./spark/jobs:/opt/spark-apps
     command: >
       bash -lc "
       /opt/spark/sbin/start-worker.sh spark://spark-master:7077;
@@ -163,7 +198,7 @@ services:
       mkdir -p /tmp/ivy;
       /opt/spark/bin/spark-submit
       --master spark://spark-master:7077
-      --total-executor-cores 2
+      --total-executor-cores 4
       --conf spark.jars.ivy=/opt/ivy-cache
       --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.kafka:kafka-clients:3.5.1,com.mysql:mysql-connector-j:8.3.0
       /opt/spark-apps/stream_job_1.py
@@ -187,7 +222,7 @@ services:
       mkdir -p /tmp/ivy;
       /opt/spark/bin/spark-submit
       --master spark://spark-master:7077
-      --total-executor-cores 2
+      --total-executor-cores 4
       --conf spark.jars.ivy=/opt/ivy-cache
       --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.kafka:kafka-clients:3.5.1,com.mysql:mysql-connector-j:8.3.0
       /opt/spark-apps/stream_job_2.py

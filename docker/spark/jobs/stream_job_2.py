@@ -1,4 +1,5 @@
 # stream_toxicity_job.py
+import logging
 import os
 import pandas as pd
 from typing import Iterator
@@ -37,6 +38,12 @@ MYSQL_PASS = os.getenv("MYSQL_PASS", "")
 OUT_TABLE = os.getenv("OUT_TABLE", "room_toxic_10m")
 OUT_TOPN_TABLE = os.getenv("OUT_TOPN_TABLE", "room_toxic_topn_10m")
 TOPN = int(os.getenv("TOPN", "10"))
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s [stream_job_2] %(message)s",
+)
+logger = logging.getLogger("stream_job_2")
 
 
 # =========================
@@ -83,13 +90,16 @@ def main():
     # 假设你 Kafka value 是 JSON，至少包含：event_time, room_id, text
     # 你按你现有 producer 的 schema 改这里即可
     json_schema = (
-        "event_time TIMESTAMP, room_id STRING, user_id STRING, msg_id BIGINT, text STRING"
+        "event_time BIGINT, room_id STRING, user_id STRING, msg_id BIGINT, text STRING"
     )
 
     df = (
         raw.select(F.from_json(F.col("value").cast("string"), json_schema).alias("j"))
         .select("j.*")
-        .withColumn("event_time", F.col("event_time").cast("timestamp"))
+        .withColumn(
+            "event_time",
+            F.to_timestamp(F.from_unixtime(F.col("event_time") / F.lit(1000.0))),
+        )
         .withColumn("room_id", F.col("room_id").cast("string"))
         .withColumn("msg_id", F.col("msg_id").cast("long"))
         .withColumn("text", F.col("text").cast("string"))
@@ -171,6 +181,17 @@ def main():
     jdbc_url = f"jdbc:mysql://{MYSQL_HOST}:{MYSQL_PORT}/{MYSQL_DB}?useUnicode=true&characterEncoding=utf8&useSSL=false"
 
     def write_to_mysql(batch_df, batch_id: int):
+        batch_cnt = batch_df.count()
+        if batch_cnt == 0:
+            logger.info("foreachBatch empty batch")
+            return
+        max_window_end = batch_df.selectExpr("max(window_end) as max_window_end").collect()
+        max_window_end_value = max_window_end[0]["max_window_end"] if max_window_end else None
+        current_event_time = (
+            max_window_end_value.isoformat() if max_window_end_value else "n/a"
+        )
+        logger.info("foreachBatch rows=%d", batch_cnt)
+        logger.info("foreachBatch current_event_time=%s", current_event_time)
         (
             batch_df.write.format("jdbc")
             .option("url", jdbc_url)
@@ -183,6 +204,17 @@ def main():
         )
 
     def write_topn_to_mysql(batch_df, batch_id: int):
+        batch_cnt = batch_df.count()
+        if batch_cnt == 0:
+            logger.info("foreachBatch(topn) empty batch")
+            return
+        max_window_end = batch_df.selectExpr("max(window_end) as max_window_end").collect()
+        max_window_end_value = max_window_end[0]["max_window_end"] if max_window_end else None
+        current_event_time = (
+            max_window_end_value.isoformat() if max_window_end_value else "n/a"
+        )
+        logger.info("foreachBatch(topn) rows=%d", batch_cnt)
+        logger.info("foreachBatch(topn) current_event_time=%s", current_event_time)
         (
             batch_df.write.format("jdbc")
             .option("url", jdbc_url)
@@ -196,19 +228,21 @@ def main():
 
     q_agg = (
         agg10m.writeStream.outputMode(
-            "update"
-        )  # 窗口聚合一般用 update/append；看你的 watermark/需求
+            "append"
+        )  # append 仅在窗口关闭后输出一次，避免重复写入
         .foreachBatch(write_to_mysql)
-        .option("checkpointLocation", "/tmp/chk/toxicity_10m")
-        .trigger(processingTime="1 seconds")
+        .option("checkpointLocation", "/opt/spark-apps/checkpoints/job2/toxicity_10m")
+        .trigger(processingTime="5 seconds")
         .start()
     )
 
     q_topn = (
-        topn10m.writeStream.outputMode("update")
+        topn10m.writeStream.outputMode("append")
         .foreachBatch(write_topn_to_mysql)
-        .option("checkpointLocation", "/tmp/chk/toxicity_topn_10m")
-        .trigger(processingTime="1 seconds")
+        .option(
+            "checkpointLocation", "/opt/spark-apps/checkpoints/job2/toxicity_topn_10m"
+        )
+        .trigger(processingTime="5 seconds")
         .start()
     )
 

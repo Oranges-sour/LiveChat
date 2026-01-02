@@ -1,5 +1,6 @@
 import logging
 import os
+from datetime import datetime, timezone
 
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import (
@@ -7,6 +8,7 @@ from pyspark.sql.functions import (
     coalesce,
     from_json,
     from_unixtime,
+    max as spark_max,
     regexp_replace,
     sum as spark_sum,
     to_timestamp,
@@ -14,6 +16,8 @@ from pyspark.sql.functions import (
     window,
 )
 from pyspark.sql.types import StructType, StructField, StringType, IntegerType, LongType
+
+EVENT_TIME_BASE_MS = 1767225600000  # 2026-01-01T00:00:00Z in milliseconds
 
 spark = SparkSession.builder.appName("kafka-hello-stream").getOrCreate()
 spark.sparkContext.setLogLevel("WARN")
@@ -57,27 +61,37 @@ def log_batch_stats(batch_df, batch_id):
         batch_df.select(
             spark_sum(when(col("event_ts").isNull(), 1).otherwise(0)).alias("event_ts_null"),
             spark_sum(when(col("room_id").isNull(), 1).otherwise(0)).alias("room_id_null"),
+            spark_max(col("event_time")).alias("event_time_max"),
         )
         .collect()
     )
     total = batch_df.count()
     event_ts_null = stats[0]["event_ts_null"] if stats else 0
     room_id_null = stats[0]["room_id_null"] if stats else 0
+    event_time_max = stats[0]["event_time_max"] if stats else None
     event_ts_null = int(event_ts_null or 0)
     room_id_null = int(room_id_null or 0)
+    if event_time_max is not None:
+        event_time_ms = EVENT_TIME_BASE_MS + int(event_time_max)
+        event_time_iso = datetime.fromtimestamp(
+            event_time_ms / 1000, tz=timezone.utc
+        ).isoformat()
+    else:
+        event_time_iso = "n/a"
     logger.info(
-        "batch_id=%s total=%d event_ts_null=%d room_id_null=%d",
+        "batch_id=%s total=%d event_ts_null=%d room_id_null=%d current_event_time=%s",
         batch_id,
         total,
         event_ts_null,
         room_id_null,
+        event_time_iso,
     )
 
 windowed = (
     parsed_with_event
     .filter(col("event_ts").isNotNull() & col("room_id").isNotNull())
     .withWatermark("event_ts", os.getenv("WATERMARK_DELAY", "10 seconds"))
-    .groupBy(window(col("event_ts"), "1 minutes"), col("room_id"))
+    .groupBy(window(col("event_ts"), "10 minutes"), col("room_id"))
     .count()
     .withColumnRenamed("count", "msg_cnt_10m")
 )
@@ -123,7 +137,10 @@ q = (
     .trigger(processingTime=os.getenv("TRIGGER_INTERVAL", "2 seconds"))
     .option(
         "checkpointLocation",
-        os.getenv("CHECKPOINT_LOCATION", "/tmp/spark_room_msg_cnt_10m_chk"),
+        os.getenv(
+            "CHECKPOINT_LOCATION",
+            "/opt/spark-apps/checkpoints/job1/spark_room_msg_cnt_10m_chk",
+        ),
     )
     .start()
 )
@@ -134,7 +151,10 @@ debug_q = (
     .trigger(processingTime=os.getenv("TRIGGER_INTERVAL", "1 seconds"))
     .option(
         "checkpointLocation",
-        os.getenv("DEBUG_CHECKPOINT_LOCATION", "/tmp/spark_room_msg_cnt_10m_dbg_chk"),
+        os.getenv(
+            "DEBUG_CHECKPOINT_LOCATION",
+            "/opt/spark-apps/checkpoints/job1/spark_room_msg_cnt_10m_dbg_chk",
+        ),
     )
     .start()
 )

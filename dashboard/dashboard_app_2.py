@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import os
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pymysql
 from flask import Flask, jsonify, request, Response
@@ -15,6 +15,7 @@ DB_PASS = os.getenv("MYSQL_PASSWORD", "")
 DB_NAME = os.getenv("MYSQL_DB", "twitch_dashboard")
 DB_TABLE_AGG = os.getenv("MYSQL_TABLE_AGG", "room_toxic_10m")
 DB_TABLE_TOPN = os.getenv("MYSQL_TABLE_TOPN", "room_toxic_topn_10m")
+DB_TABLE_META = os.getenv("MYSQL_TABLE_META", "dashboard_meta")
 
 
 def get_conn():
@@ -29,24 +30,53 @@ def get_conn():
     )
 
 
-def fetch_latest_rooms(limit: int = 10) -> List[Dict[str, Any]]:
+def fetch_sim_meta() -> Optional[Tuple[datetime, float]]:
+    sql = f"""
+        SELECT real_start_time, speedup
+        FROM `{DB_TABLE_META}`
+        WHERE id = 1
+        LIMIT 1
+    """
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+            row = cur.fetchone()
+    if not row:
+        return None
+    real_start = row.get("real_start_time")
+    speedup = row.get("speedup")
+    if not isinstance(real_start, datetime) or speedup is None:
+        return None
+    return real_start, float(speedup)
+
+
+def get_simulated_now() -> datetime:
+    meta = fetch_sim_meta()
+    if not meta:
+        return datetime.now()
+    real_start, speedup = meta
+    real_elapsed = datetime.now() - real_start
+    return real_start + real_elapsed * speedup
+
+
+def fetch_latest_rooms(limit: int = 10, simulated_now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    if simulated_now is None:
+        simulated_now = get_simulated_now()
+    start_time = simulated_now - timedelta(hours=300)
     sql = f"""
         SELECT room_id,
                SUM(msg_cnt_10m) AS msg_cnt_4h,
                SUM(toxic_cnt_10m) AS toxic_cnt_4h,
                SUM(toxic_cnt_10m) / NULLIF(SUM(msg_cnt_10m), 0) AS toxic_ratio_4h
         FROM `{DB_TABLE_AGG}`
-        WHERE window_start >= (
-            SELECT IFNULL(DATE_SUB(MAX(window_start), INTERVAL 4 HOUR), NOW() - INTERVAL 4 HOUR)
-            FROM `{DB_TABLE_AGG}`
-        )
+        WHERE window_start >= %s
         GROUP BY room_id
         ORDER BY toxic_ratio_4h DESC
         LIMIT %s
     """
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(sql, (limit,))
+            cur.execute(sql, (start_time, limit))
             return cur.fetchall()
 
 
@@ -78,15 +108,6 @@ def fetch_rooms(limit: int = 50) -> List[str]:
             cur.execute(sql, (limit,))
             rows = cur.fetchall()
     return [r["room_id"] for r in rows]
-
-
-def fetch_latest_window_end() -> Optional[datetime]:
-    sql = f"SELECT MAX(window_start) AS latest_window_start FROM `{DB_TABLE_AGG}`"
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(sql)
-            row = cur.fetchone()
-    return row.get("latest_window_start") if row else None
 
 
 def fetch_latest_topn(
@@ -331,7 +352,7 @@ def index() -> Response:
 
     function updateYAxisMax(chart, values) {
       const maxValue = Math.max(0, ...values);
-      const padded = maxValue <= 0 ? 0.1 : Math.min(1, Math.max(0.1, maxValue * 1.2));
+      const padded = maxValue <= 0 ? 0.01 : Math.min(1, Math.max(0.01, maxValue * 1.2));
       chart.options.scales.y.max = padded;
     }
 
@@ -444,13 +465,12 @@ def index() -> Response:
 @app.route("/api/latest_rooms")
 def api_latest_rooms():
     try:
-        items = fetch_latest_rooms(limit=int(request.args.get("limit", 10)))
-        latest_end = fetch_latest_window_end()
-        if latest_end:
-            start = latest_end - timedelta(hours=4)
-            window_range = f"{start:%m-%d %H:%M} ~ {latest_end:%m-%d %H:%M}"
-        else:
-            window_range = "近 4 小时" if items else None
+        simulated_now = get_simulated_now()
+        items = fetch_latest_rooms(
+            limit=int(request.args.get("limit", 10)), simulated_now=simulated_now
+        )
+        start = simulated_now - timedelta(hours=4)
+        window_range = f"{start:%m-%d %H:%M} ~ {simulated_now:%m-%d %H:%M}" if items else None
         return jsonify({"items": items, "window_range": window_range})
     except Exception as exc:
         return jsonify({"error": str(exc), "items": []}), 500

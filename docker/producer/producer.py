@@ -8,6 +8,7 @@ import argparse
 import json
 import os
 import time
+from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 import pymysql
@@ -125,6 +126,7 @@ def main() -> None:
     span = max(max_start_ts - min_start_ts, 0)
 
     sim_zero = time.time()
+    epoch_base_ms = int(datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
     next_progress_log = sim_zero + 60.0 / speedup
     stream_sim_start: Dict[str, float] = {}
     sim_span_s = 3600.0
@@ -218,7 +220,7 @@ def main() -> None:
 
                     mapped_start_ms = int((sim_start - sim_zero) * speedup * 1000.0)
                     payload: Dict[str, Any] = {
-                        "event_time": mapped_start_ms + offset_ms,
+                        "event_time": epoch_base_ms + mapped_start_ms + offset_ms,
                         "room_id": stream_hash,
                         "user_id": None if r.get("user_id") is None else str(r.get("user_id")),
                         "text": "" if r.get("text") is None else str(r.get("text")),
