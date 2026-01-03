@@ -7,7 +7,7 @@ services:
     platform: linux/arm64
     container_name: kafka
     ports:
-      - "19092:9092"   # 宿主机访问：localhost:19092 -> 容器 9092
+      - "19092:9092" # 宿主机访问：localhost:19092 -> 容器 9092
     environment:
       # ---- KRaft combined mode（单容器既是 broker 又是 controller）----
       KAFKA_NODE_ID: 1
@@ -31,8 +31,7 @@ services:
 
       # ---- 你希望默认分区数（可选）----
       KAFKA_NUM_PARTITIONS: 12
-    networks: [bigdata_net]
-
+    networks: [ bigdata_net ]
 
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
@@ -42,25 +41,20 @@ services:
     environment:
       - KAFKA_CLUSTERS_0_NAME=local
       - KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka:19092
-    depends_on: [kafka]
-    networks: [bigdata_net]
+    depends_on: [ kafka ]
+    networks: [ bigdata_net ]
 
   kafka-init:
     image: apache/kafka:3.7.1
     platform: linux/arm64
     container_name: kafka-init
-    depends_on: [kafka]
-    networks: [bigdata_net]
+    depends_on: [ kafka ]
+    networks: [ bigdata_net ]
     entrypoint:
       - bash
       - -lc
       - >
-        /opt/kafka/bin/kafka-topics.sh
-        --bootstrap-server kafka:19092
-        --create --if-not-exists
-        --topic twitchchat_events
-        --partitions 12
-        --replication-factor 1
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic twitchchat_events --partitions 12 --replication-factor 1
     restart: "no"
 
   dashboard-meta-init:
@@ -76,18 +70,12 @@ services:
       - META_SPEEDUP=120
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    networks: [bigdata_net]
+    networks: [ bigdata_net ]
     entrypoint:
       - bash
       - -lc
       - >
-        mysql
-        -h "$${MYSQL_HOST}"
-        -P "$${MYSQL_PORT}"
-        -u "$${MYSQL_USER}"
-        -p"$${MYSQL_PASSWORD}"
-        -D "$${MYSQL_DB}"
-        -e "INSERT INTO dashboard_meta (id, real_start_time, speedup)
+        mysql -h "$${MYSQL_HOST}" -P "$${MYSQL_PORT}" -u "$${MYSQL_USER}" -p"$${MYSQL_PASSWORD}" -D "$${MYSQL_DB}" -e "INSERT INTO dashboard_meta (id, real_start_time, speedup)
             VALUES (1, NOW(), $${META_SPEEDUP})
             ON DUPLICATE KEY UPDATE
               real_start_time=VALUES(real_start_time),
@@ -103,8 +91,8 @@ services:
       - BOOTSTRAP_SERVERS=kafka:19092
       - PRODUCER_ID=1
       - TOPIC=twitchchat_events
-    depends_on: [kafka]
-    networks: [bigdata_net]
+    depends_on: [ kafka ]
+    networks: [ bigdata_net ]
 
   producer2:
     build: ./producer
@@ -112,8 +100,8 @@ services:
       - BOOTSTRAP_SERVERS=kafka:19092
       - PRODUCER_ID=2
       - TOPIC=twitchchat_events
-    depends_on: [kafka]
-    networks: [bigdata_net]
+    depends_on: [ kafka ]
+    networks: [ bigdata_net ]
 
   producer3:
     build: ./producer
@@ -121,8 +109,8 @@ services:
       - BOOTSTRAP_SERVERS=kafka:19092
       - PRODUCER_ID=3
       - TOPIC=twitchchat_events
-    depends_on: [kafka]
-    networks: [bigdata_net]
+    depends_on: [ kafka ]
+    networks: [ bigdata_net ]
 
   # =========================
   # Spark (2 instances via 2 workers)
@@ -134,14 +122,11 @@ services:
     environment:
       - SPARK_MODE=master
     ports:
-      - "8080:8080"   # Spark Master UI
+      - "8080:8080" # Spark Master UI
       - "7077:7077"
-    networks: [bigdata_net]
+    networks: [ bigdata_net ]
     command: >
-      bash -lc "
-      /opt/spark/sbin/start-master.sh -h 0.0.0.0;
-      tail -f /opt/spark/logs/*.out
-      "
+      bash -lc " /opt/spark/sbin/start-master.sh -h 0.0.0.0; tail -f /opt/spark/logs/*.out "
 
   spark-worker-1:
     build: ./spark
@@ -150,17 +135,14 @@ services:
     environment:
       - SPARK_MODE=worker
       - SPARK_MASTER_URL=spark://spark-master:7077
-      - SPARK_WORKER_MEMORY=2G
-      - SPARK_WORKER_CORES=4
-    depends_on: [spark-master]
-    networks: [bigdata_net]
+      - SPARK_WORKER_MEMORY=3G
+      - SPARK_WORKER_CORES=5
+    depends_on: [ spark-master ]
+    networks: [ bigdata_net ]
     volumes:
       - ./spark/jobs:/opt/spark-apps
     command: >
-      bash -lc "
-      /opt/spark/sbin/start-worker.sh spark://spark-master:7077;
-      tail -f /opt/spark/logs/*.out
-      "
+      bash -lc " /opt/spark/sbin/start-worker.sh spark://spark-master:7077; tail -f /opt/spark/logs/*.out "
 
   spark-worker-2:
     build: ./spark
@@ -169,17 +151,14 @@ services:
     environment:
       - SPARK_MODE=worker
       - SPARK_MASTER_URL=spark://spark-master:7077
-      - SPARK_WORKER_MEMORY=2G
-      - SPARK_WORKER_CORES=4
-    depends_on: [spark-master]
-    networks: [bigdata_net]
+      - SPARK_WORKER_MEMORY=3G
+      - SPARK_WORKER_CORES=5
+    depends_on: [ spark-master ]
+    networks: [ bigdata_net ]
     volumes:
       - ./spark/jobs:/opt/spark-apps
     command: >
-      bash -lc "
-      /opt/spark/sbin/start-worker.sh spark://spark-master:7077;
-      tail -f /opt/spark/logs/*.out
-      "
+      bash -lc " /opt/spark/sbin/start-worker.sh spark://spark-master:7077; tail -f /opt/spark/logs/*.out "
 
   # 运行 Spark Streaming Job（容器启动后自动 spark-submit）
   spark-job-1:
@@ -187,23 +166,15 @@ services:
     platform: linux/arm64
     container_name: spark-job-1
     # depends_on: [spark-master, kafka, namenode, hive-server2, elasticsearch]
-    depends_on: [spark-master, kafka, namenode]
+    depends_on: [ spark-master, kafka, namenode ]
     volumes:
       - ./spark/jobs:/opt/spark-apps
       - ./spark/ivy-cache:/opt/ivy-cache
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command: >
-      bash -lc "
-      mkdir -p /tmp/ivy;
-      /opt/spark/bin/spark-submit
-      --master spark://spark-master:7077
-      --total-executor-cores 4
-      --conf spark.jars.ivy=/opt/ivy-cache
-      --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.kafka:kafka-clients:3.5.1,com.mysql:mysql-connector-j:8.3.0
-      /opt/spark-apps/stream_job_1.py
-      "
-    networks: [bigdata_net]
+      bash -lc " mkdir -p /tmp/ivy; /opt/spark/bin/spark-submit --master spark://spark-master:7077 --total-executor-cores 4 --conf spark.jars.ivy=/opt/ivy-cache --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.kafka:kafka-clients:3.5.1,com.mysql:mysql-connector-j:8.3.0 /opt/spark-apps/stream_job_1.py "
+    networks: [ bigdata_net ]
 
   spark-job-2:
     image: apache/spark:3.5.3
@@ -211,51 +182,58 @@ services:
     container_name: spark-job-2
     build: ./spark
     # depends_on: [spark-master, kafka, namenode, hive-server2, elasticsearch]
-    depends_on: [spark-master, kafka, namenode]
+    depends_on: [ spark-master, kafka, namenode ]
     volumes:
       - ./spark/jobs:/opt/spark-apps
       - ./spark/ivy-cache:/opt/ivy-cache
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command: >
-      bash -lc "
-      mkdir -p /tmp/ivy;
-      /opt/spark/bin/spark-submit
-      --master spark://spark-master:7077
-      --total-executor-cores 4
-      --conf spark.jars.ivy=/opt/ivy-cache
-      --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.kafka:kafka-clients:3.5.1,com.mysql:mysql-connector-j:8.3.0
-      /opt/spark-apps/stream_job_2.py
-      "
-    networks: [bigdata_net]
+      bash -lc " mkdir -p /tmp/ivy; /opt/spark/bin/spark-submit --master spark://spark-master:7077 --total-executor-cores 4 --conf spark.jars.ivy=/opt/ivy-cache --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.kafka:kafka-clients:3.5.1,com.mysql:mysql-connector-j:8.3.0 /opt/spark-apps/stream_job_2.py "
+    networks: [ bigdata_net ]
 
+  spark-job-3:
+    image: apache/spark:3.5.3
+    platform: linux/arm64
+    container_name: spark-job-3
+    # depends_on: [spark-master, kafka, namenode, hive-server2, elasticsearch]
+    depends_on: [ spark-master, kafka, elasticsearch, namenode ]
+    volumes:
+      - ./spark/jobs:/opt/spark-apps
+      - ./spark/ivy-cache:/opt/ivy-cache
+    environment:
+      - ES_HOST=elasticsearch
+      - ES_PORT=9200
+      - ES_INDEX=twitch_chat_evidence
+    command: >
+      bash -lc " mkdir -p /tmp/ivy; /opt/spark/bin/spark-submit --master spark://spark-master:7077 --total-executor-cores 4 --conf spark.jars.ivy=/opt/ivy-cache --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.apache.kafka:kafka-clients:3.5.1,org.elasticsearch:elasticsearch-spark-30_2.12:8.13.4 /opt/spark-apps/stream_job_3.py "
+    networks: [ bigdata_net ]
 
   # =========================
   # Elasticsearch (+ Kibana optional)
   # =========================
-  # elasticsearch:
-  #   image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
-  #   container_name: elasticsearch
-  #   environment:
-  #     - discovery.type=single-node
-  #     - xpack.security.enabled=false
-  #     - ES_JAVA_OPTS=-Xms1g -Xmx1g
-  #   ports:
-  #     - "9200:9200"
-  #   volumes:
-  #     - es_data:/usr/share/elasticsearch/data
-  #   networks: [bigdata_net]
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
+    container_name: elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
+    ports:
+      - "9200:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    networks: [ bigdata_net ]
 
-  # kibana:
-  #   image: docker.elastic.co/kibana/kibana:8.13.4
-  #   container_name: kibana
-  #   environment:
-  #     - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
-  #   ports:
-  #     - "5601:5601"
-  #   depends_on: [elasticsearch]
-  #   networks: [bigdata_net]
-
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.13.4
+    container_name: kibana
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    ports:
+      - "5601:5601"
+    depends_on: [ elasticsearch ]
+    networks: [ bigdata_net ]
 
   # =========================
   # HDFS + Hive (Data Warehouse)
@@ -267,11 +245,11 @@ services:
     environment:
       - CLUSTER_NAME=bdp
     ports:
-      - "9870:9870"   # NameNode UI
+      - "9870:9870" # NameNode UI
       - "8020:8020"
     volumes:
       - hdfs_namenode:/hadoop/dfs/name
-    networks: [bigdata_net]
+    networks: [ bigdata_net ]
 
   datanode:
     image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
@@ -280,11 +258,10 @@ services:
     environment:
       - CLUSTER_NAME=bdp
       - CORE_CONF_fs_defaultFS=hdfs://namenode:8020
-    depends_on: [namenode]
+    depends_on: [ namenode ]
     volumes:
       - hdfs_datanode:/hadoop/dfs/data
-    networks: [bigdata_net]
-
+    networks: [ bigdata_net ]
   # hive-metastore-postgres:
   #   image: postgres:15
   #   container_name: hive-metastore-postgres
@@ -333,6 +310,7 @@ volumes:
   hdfs_namenode:
   hdfs_datanode:
   hive_pg:
+
 
 networks:
   bigdata_net:

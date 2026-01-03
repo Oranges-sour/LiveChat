@@ -144,19 +144,22 @@ def index() -> Response:
   <title>Twitch 毒性文本看板</title>
   <style>
     :root {
-      --bg: #0f1116;
-      --panel: #161b24;
-      --text: #eef1f6;
-      --muted: #9aa4b2;
-      --accent: #ff6b6b;
-      --accent-2: #7bdff6;
+      --bg: #f6f4ee;
+      --panel: #ffffff;
+      --text: #1c232d;
+      --muted: #5a6676;
+      --accent: #ff7a59;
+      --accent-2: #2a9d8f;
+      --border: rgba(26, 32, 44, 0.12);
+      --soft: rgba(26, 32, 44, 0.06);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: "Source Sans 3", "Noto Sans SC", system-ui, -apple-system, Segoe UI, sans-serif;
-      background: radial-gradient(800px 400px at 15% -10%, #2b1f2b 0%, transparent 60%),
-                  radial-gradient(700px 300px at 95% 10%, #12323a 0%, transparent 55%),
+      background: radial-gradient(900px 420px at 10% -10%, #fff1de 0%, transparent 60%),
+                  radial-gradient(780px 360px at 95% 0%, #dff4ff 0%, transparent 55%),
+                  radial-gradient(680px 320px at 50% 120%, #f6f0ff 0%, transparent 60%),
                   var(--bg);
       color: var(--text);
     }
@@ -186,12 +189,12 @@ def index() -> Response:
       gap: 12px;
     }
     .card {
-      background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(255,255,255,0.02));
-      border: 1px solid rgba(255,255,255,0.08);
+      background: linear-gradient(180deg, rgba(255,255,255,0.9), rgba(255,255,255,0.82));
+      border: 1px solid var(--border);
       border-radius: 16px;
       padding: 12px 14px 10px;
-      backdrop-filter: blur(8px);
-      min-height: 200px;
+      box-shadow: 0 18px 40px rgba(17, 24, 39, 0.08);
+      min-height: 180px;
     }
     .card h2 {
       margin: 0 0 8px;
@@ -206,16 +209,35 @@ def index() -> Response:
       margin-bottom: 6px;
     }
     select {
-      background: #101525;
+      background: #f8f9fb;
       color: var(--text);
-      border: 1px solid rgba(255,255,255,0.16);
+      border: 1px solid var(--border);
       border-radius: 8px;
       padding: 6px 10px;
     }
+    button {
+      background: #ffffff;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+      transition: transform 120ms ease, box-shadow 120ms ease;
+    }
+    button:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 10px 20px rgba(17, 24, 39, 0.08);
+    }
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.55;
+      box-shadow: none;
+      transform: none;
+    }
     .pill {
       font-size: 12px;
-      color: #121316;
-      background: linear-gradient(120deg, var(--accent), #ffd3a3);
+      color: #2a2d32;
+      background: linear-gradient(120deg, #ffe6da, #ffe8b6);
       padding: 4px 8px;
       border-radius: 999px;
     }
@@ -228,10 +250,11 @@ def index() -> Response:
       margin-top: 4px;
     }
     .table-wrap {
-      max-height: 700px;
+      max-height: 420px;
       overflow: auto;
-      border: 1px solid rgba(255,255,255,0.06);
+      border: 1px solid var(--soft);
       border-radius: 10px;
+      background: #ffffff;
     }
     table {
       width: 100%;
@@ -244,11 +267,11 @@ def index() -> Response:
     }
     th, td {
       padding: 6px 8px;
-      border-bottom: 1px solid rgba(255,255,255,0.08);
+      border-bottom: 1px solid var(--soft);
       vertical-align: top;
     }
     tbody tr:hover {
-      background: rgba(255,255,255,0.03);
+      background: rgba(42, 157, 143, 0.08);
     }
     .text-cell {
       max-width: 360px;
@@ -265,7 +288,7 @@ def index() -> Response:
     <div class="stack">
       <div class="card">
         <h2>4 小时内毒性占比 Top 房间</h2>
-        <canvas id="ratioChart" height="140"></canvas>
+        <canvas id="ratioChart" height="110"></canvas>
         <div class="meta">
           <span class="pill" id="windowTime">--</span>
           <span>自动刷新：5 秒</span>
@@ -277,7 +300,7 @@ def index() -> Response:
           <label for="roomSelect" class="sub">选择房间</label>
           <select id="roomSelect"></select>
         </div>
-        <canvas id="seriesChart" height="180"></canvas>
+        <canvas id="seriesChart" height="150"></canvas>
       </div>
     </div>
     <div class="card">
@@ -321,13 +344,13 @@ def index() -> Response:
 
     const ratioChart = new Chart(ratioCtx, {
       type: 'bar',
-      data: { labels: [], datasets: [{ label: '毒性占比', data: [], backgroundColor: '#ff6b6b' }] },
+      data: { labels: [], datasets: [{ label: '毒性占比', data: [], backgroundColor: '#ff7a59' }] },
       options: {
         responsive: true,
         plugins: { legend: { display: false } },
         scales: {
-          x: { ticks: { color: '#9aa4b2' } },
-          y: { ticks: { color: '#9aa4b2' }, grid: { color: 'rgba(255,255,255,0.08)' }, min: 0, max: 1 }
+          x: { ticks: { color: '#5a6676' } },
+          y: { ticks: { color: '#5a6676' }, grid: { color: 'rgba(26, 32, 44, 0.12)' }, min: 0, max: 1 }
         }
       }
     });
@@ -337,15 +360,15 @@ def index() -> Response:
       data: {
         labels: [],
         datasets: [
-          { label: '平均毒性', data: [], borderColor: '#7bdff6', backgroundColor: 'rgba(123,223,246,0.1)', fill: true, tension: 0.3 }
+          { label: '平均毒性', data: [], borderColor: '#2a9d8f', backgroundColor: 'rgba(42,157,143,0.12)', fill: true, tension: 0.3 }
         ]
       },
       options: {
         responsive: true,
-        plugins: { legend: { labels: { color: '#9aa4b2' } } },
+        plugins: { legend: { labels: { color: '#5a6676' } } },
         scales: {
-          x: { ticks: { color: '#9aa4b2' } },
-          y: { ticks: { color: '#9aa4b2' }, grid: { color: 'rgba(255,255,255,0.08)' }, min: 0, max: 1 }
+          x: { ticks: { color: '#5a6676' } },
+          y: { ticks: { color: '#5a6676' }, grid: { color: 'rgba(26, 32, 44, 0.12)' }, min: 0, max: 1 }
         }
       }
     });
@@ -362,18 +385,22 @@ def index() -> Response:
       return res.json();
     }
 
+    function shortRoomId(roomId) {
+      return roomId ? roomId.slice(0, 7) : '';
+    }
+
     async function refreshTop() {
       const data = await fetchJSON('/api/latest_rooms');
       const labels = data.items.map(x => x.room_id);
       const values = data.items.map(x => x.toxic_ratio_4h);
-      ratioChart.data.labels = labels;
+      ratioChart.data.labels = labels.map(shortRoomId);
       ratioChart.data.datasets[0].data = values;
       updateYAxisMax(ratioChart, values);
       ratioChart.update();
       windowTimeEl.textContent = data.window_range || '--';
 
       if (roomSelect.options.length === 0 && labels.length > 0) {
-        roomSelect.innerHTML = labels.map(r => `<option value="${r}">${r}</option>`).join('');
+        roomSelect.innerHTML = labels.map(r => `<option value="${r}">${shortRoomId(r)}</option>`).join('');
         roomSelect.value = labels[0];
         await refreshSeries();
       }
@@ -382,13 +409,13 @@ def index() -> Response:
     async function refreshRooms() {
       const data = await fetchJSON('/api/rooms');
       const current = roomSelect.value;
-      roomSelect.innerHTML = data.rooms.map(r => `<option value="${r}">${r}</option>`).join('');
+      roomSelect.innerHTML = data.rooms.map(r => `<option value="${r}">${shortRoomId(r)}</option>`).join('');
       if (current && data.rooms.includes(current)) {
         roomSelect.value = current;
       }
 
       const current2 = roomSelect2.value;
-      roomSelect2.innerHTML = data.rooms.map(r => `<option value="${r}">${r}</option>`).join('');
+      roomSelect2.innerHTML = data.rooms.map(r => `<option value="${r}">${shortRoomId(r)}</option>`).join('');
       if (current2 && data.rooms.includes(current2)) {
         roomSelect2.value = current2;
       } else if (data.rooms.length > 0) {
@@ -416,7 +443,7 @@ def index() -> Response:
       topnBody.innerHTML = data.items.map(x => `
         <tr>
           <td>${x.event_time || '--'}</td>
-          <td>${x.user_id || '--'}</td>
+          <td>${x.user_id ? x.user_id.slice(0, 7) : '--'}</td>
           <td>${Number(x.toxicity_score).toFixed(3)}</td>
           <td class="text-cell">${x.text || ''}</td>
         </tr>

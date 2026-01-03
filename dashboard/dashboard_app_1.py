@@ -96,19 +96,22 @@ def index() -> Response:
   <title>Twitch 实时看板</title>
   <style>
     :root {
-      --bg: #0b0f1a;
-      --panel: #121827;
-      --text: #e6e9f0;
-      --muted: #9aa4b2;
+      --bg: #f6f4ee;
+      --panel: #ffffff;
+      --text: #1c232d;
+      --muted: #5a6676;
       --accent: #ff8a3d;
-      --accent-2: #4bd6c2;
+      --accent-2: #2a9d8f;
+      --border: rgba(26, 32, 44, 0.12);
+      --soft: rgba(26, 32, 44, 0.06);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: "Source Sans 3", "Noto Sans SC", system-ui, -apple-system, Segoe UI, sans-serif;
-      background: radial-gradient(900px 400px at 10% -10%, #1d1f3a 0%, transparent 60%),
-                  radial-gradient(700px 300px at 90% 10%, #123c3a 0%, transparent 55%),
+      background: radial-gradient(900px 420px at 10% -10%, #fff1de 0%, transparent 60%),
+                  radial-gradient(780px 360px at 95% 0%, #dff4ff 0%, transparent 55%),
+                  radial-gradient(680px 320px at 50% 120%, #f6f0ff 0%, transparent 60%),
                   var(--bg);
       color: var(--text);
     }
@@ -138,11 +141,11 @@ def index() -> Response:
       gap: 12px;
     }
     .card {
-      background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(255,255,255,0.02));
-      border: 1px solid rgba(255,255,255,0.08);
+      background: linear-gradient(180deg, rgba(255,255,255,0.9), rgba(255,255,255,0.82));
+      border: 1px solid var(--border);
       border-radius: 16px;
       padding: 12px 14px 10px;
-      backdrop-filter: blur(8px);
+      box-shadow: 0 18px 40px rgba(17, 24, 39, 0.08);
       min-height: 200px;
     }
     .card h2 {
@@ -158,16 +161,16 @@ def index() -> Response:
       margin-bottom: 6px;
     }
     select {
-      background: #101525;
+      background: #f8f9fb;
       color: var(--text);
-      border: 1px solid rgba(255,255,255,0.16);
+      border: 1px solid var(--border);
       border-radius: 8px;
       padding: 6px 10px;
     }
     .pill {
       font-size: 12px;
-      color: #0d0f16;
-      background: linear-gradient(120deg, var(--accent), #ffd66d);
+      color: #2a2d32;
+      background: linear-gradient(120deg, #ffe6da, #ffe8b6);
       padding: 4px 8px;
       border-radius: 999px;
     }
@@ -229,34 +232,34 @@ def index() -> Response:
         responsive: true,
         plugins: { legend: { display: false } },
         scales: {
-          x: { ticks: { color: '#9aa4b2' } },
-          y: { ticks: { color: '#9aa4b2' }, grid: { color: 'rgba(255,255,255,0.08)' } }
+          x: { ticks: { color: '#5a6676' } },
+          y: { ticks: { color: '#5a6676' }, grid: { color: 'rgba(26, 32, 44, 0.12)' } }
         }
       }
     });
 
     const seriesChart = new Chart(seriesCtx, {
       type: 'line',
-      data: { labels: [], datasets: [{ label: '10 分钟弹幕数', data: [], borderColor: '#4bd6c2', backgroundColor: 'rgba(75,214,194,0.15)', fill: true, tension: 0.3 }] },
+      data: { labels: [], datasets: [{ label: '10 分钟弹幕数', data: [], borderColor: '#2a9d8f', backgroundColor: 'rgba(42,157,143,0.12)', fill: true, tension: 0.3 }] },
       options: {
         responsive: true,
         plugins: { legend: { display: false } },
         scales: {
-          x: { ticks: { color: '#9aa4b2' } },
-          y: { ticks: { color: '#9aa4b2' }, grid: { color: 'rgba(255,255,255,0.08)' } }
+          x: { ticks: { color: '#5a6676' } },
+          y: { ticks: { color: '#5a6676' }, grid: { color: 'rgba(26, 32, 44, 0.12)' } }
         }
       }
     });
 
     const totalChart = new Chart(totalCtx, {
       type: 'bar',
-      data: { labels: [], datasets: [{ label: '累计弹幕数', data: [], backgroundColor: '#7bdff6' }] },
+      data: { labels: [], datasets: [{ label: '累计弹幕数', data: [], backgroundColor: '#7aa2ff' }] },
       options: {
         responsive: true,
         plugins: { legend: { display: false } },
         scales: {
-          x: { ticks: { color: '#9aa4b2' } },
-          y: { ticks: { color: '#9aa4b2' }, grid: { color: 'rgba(255,255,255,0.08)' } }
+          x: { ticks: { color: '#5a6676' } },
+          y: { ticks: { color: '#5a6676' }, grid: { color: 'rgba(26, 32, 44, 0.12)' } }
         }
       }
     });
@@ -267,17 +270,21 @@ def index() -> Response:
       return res.json();
     }
 
+    function shortRoomId(roomId) {
+      return roomId ? roomId.slice(0, 7) : '';
+    }
+
     async function refreshTop() {
       const data = await fetchJSON('/api/latest_top');
       const labels = data.items.map(x => x.room_id);
       const values = data.items.map(x => x.msg_cnt_10m);
-      topChart.data.labels = labels;
+      topChart.data.labels = labels.map(shortRoomId);
       topChart.data.datasets[0].data = values;
       topChart.update();
       windowTimeEl.textContent = data.window_range || '--';
 
       if (roomSelect.options.length === 0 && labels.length > 0) {
-        roomSelect.innerHTML = labels.map(r => `<option value="${r}">${r}</option>`).join('');
+        roomSelect.innerHTML = labels.map(r => `<option value="${r}">${shortRoomId(r)}</option>`).join('');
         roomSelect.value = labels[0];
         await refreshSeries();
       }
@@ -286,7 +293,7 @@ def index() -> Response:
     async function refreshRooms() {
       const data = await fetchJSON('/api/rooms');
       const current = roomSelect.value;
-      roomSelect.innerHTML = data.rooms.map(r => `<option value="${r}">${r}</option>`).join('');
+      roomSelect.innerHTML = data.rooms.map(r => `<option value="${r}">${shortRoomId(r)}</option>`).join('');
       if (current && data.rooms.includes(current)) {
         roomSelect.value = current;
       }
@@ -303,7 +310,7 @@ def index() -> Response:
 
     async function refreshTotals() {
       const data = await fetchJSON('/api/all_rooms_totals');
-      totalChart.data.labels = data.items.map(x => x.room_id);
+      totalChart.data.labels = data.items.map(x => shortRoomId(x.room_id));
       totalChart.data.datasets[0].data = data.items.map(x => x.total_msg_cnt);
       totalChart.update();
     }
