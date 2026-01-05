@@ -62,7 +62,7 @@ def get_simulated_now() -> datetime:
 def fetch_latest_rooms(limit: int = 10, simulated_now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     if simulated_now is None:
         simulated_now = get_simulated_now()
-    start_time = simulated_now - timedelta(hours=300)
+    start_time = simulated_now - timedelta(hours=9200)
     sql = f"""
         SELECT room_id,
                SUM(msg_cnt_10m) AS msg_cnt_4h,
