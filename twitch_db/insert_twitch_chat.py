@@ -11,15 +11,11 @@ META_FILE_RE = re.compile(r"^([0-9a-fA-F]{16,128})_([0-9])_meta\.json$")
 
 
 def iso_z_to_mysql_datetime(iso_str: str):
-    """
-    Convert '2019-09-21T21:33:36Z' -> '2019-09-21 21:33:36' (UTC, naive).
-    Return None if parse fails.
-    """
     if not iso_str:
         return None
     try:
         s = iso_str.strip()
-        # handle Zulu
+
         if s.endswith("Z"):
             dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
         else:
@@ -119,21 +115,14 @@ def ingest_chat_file(
 
 
 def ingest_meta_file(conn, stream_hash: str, segment_no: int, filepath: str):
-    """
-    Insert meta into segment_meta_static.
-    File content in your example looks like a JSON object.
-    We'll read entire file, parse JSON, and map common fields.
-    """
     with open(filepath, "r", encoding="utf-8", errors="replace") as f:
         content = f.read().strip()
 
-    # Some meta files might have extra whitespace/newlines; try to locate JSON
     meta_obj = None
     try:
         meta_obj = json.loads(content)
     except Exception:
-        # Attempt: if it's CSV-like with one JSON cell, try last-resort extraction
-        # (e.g., content might contain quotes or BOM)
+
         content2 = content.strip("\ufeff").strip()
         meta_obj = json.loads(content2)
 

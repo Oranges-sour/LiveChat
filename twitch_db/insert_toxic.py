@@ -11,9 +11,6 @@ _WS_RE = re.compile(r"\s+")
 
 
 def normalize_text(s: str) -> str:
-    """
-    按要求“删除回车”：把所有换行/回车替换为空格，并压缩多余空白。
-    """
     if s is None:
         return ""
     s = s.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")

@@ -161,7 +161,7 @@ def main():
     # soft-label 扩增（只对 fit 部分做）
     X2_fit, y2_fit, w2_fit = make_softlabel_training_set(X_fit, y_fit)
 
-    # Word + Char TF-IDF（对毒性变形词、拉丁替换、重复字符很有用）
+    # Word + Char TF-IDF TF词频  IDF逆文档频率
     tfidf_word = TfidfVectorizer(
         analyzer="word",
         ngram_range=(1, 2),
@@ -184,8 +184,7 @@ def main():
 
     feats = FeatureUnion([("word", tfidf_word), ("char", tfidf_char)])
 
-    # 注意：这里不要 class_weight="balanced"
-    # 软标签训练已经通过 sample_weight 体现“目标强度”，balanced 会扭曲概率/强度拟合
+    # 逻辑回归
     lr = LogisticRegression(
         solver="saga",
         penalty="l2",

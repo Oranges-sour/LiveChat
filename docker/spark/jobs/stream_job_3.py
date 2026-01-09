@@ -47,6 +47,7 @@ raw = (
     .load()
 )
 
+# 数据预处理
 df = (
     raw.select(F.from_json(F.col("value").cast("string"), json_schema).alias("j"))
     .select("j.*")
@@ -66,7 +67,7 @@ cleaned = df.withWatermark("event_time", WATERMARK_DELAY).dropDuplicates(
     ["room_id", "user_id", "msg_id", "event_time"]
 )
 
-
+# 写入Elastic searcxh
 def write_to_es(batch_df, _):
     batch_cnt = batch_df.count()
     if batch_cnt == 0:
@@ -92,7 +93,7 @@ def write_to_es(batch_df, _):
     )
     logger.info("foreachBatch write done")
 
-
+# 运行任务
 q = (
     cleaned.writeStream.foreachBatch(write_to_es)
     .outputMode("append")

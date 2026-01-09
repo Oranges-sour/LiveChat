@@ -15,7 +15,7 @@ DB_PASS = os.getenv("MYSQL_PASSWORD", "")
 DB_NAME = os.getenv("MYSQL_DB", "twitch_dashboard")
 DB_TABLE = os.getenv("MYSQL_TABLE", "room_msg_cnt_10m")
 
-
+# 建立链接
 def get_conn():
     return pymysql.connect(
         host=DB_HOST,
@@ -27,7 +27,7 @@ def get_conn():
         autocommit=True,
     )
 
-
+# 获得最新窗口的 top 房间
 def fetch_latest_top(limit: int = 10) -> List[Dict[str, Any]]:
     sql = f"""
         SELECT room_id, msg_cnt_10m, window_start, window_end
@@ -41,7 +41,7 @@ def fetch_latest_top(limit: int = 10) -> List[Dict[str, Any]]:
             cur.execute(sql, (limit,))
             return cur.fetchall()
 
-
+# 获得一个房间的弹幕数历史
 def fetch_room_series(room_id: str, limit: int = 50) -> List[Dict[str, Any]]:
     sql = f"""
         SELECT window_start, window_end, msg_cnt_10m
@@ -56,7 +56,7 @@ def fetch_room_series(room_id: str, limit: int = 50) -> List[Dict[str, Any]]:
             rows = cur.fetchall()
     return list(reversed(rows))
 
-
+# 获得所有房间
 def fetch_rooms(limit: int = 50) -> List[str]:
     sql = f"""
         SELECT DISTINCT room_id
@@ -70,7 +70,7 @@ def fetch_rooms(limit: int = 50) -> List[str]:
             rows = cur.fetchall()
     return [r["room_id"] for r in rows]
 
-
+# 获得历史累计top房间
 def fetch_all_rooms_totals(limit: int = 100) -> List[Dict[str, Any]]:
     sql = f"""
         SELECT room_id, SUM(msg_cnt_10m) AS total_msg_cnt

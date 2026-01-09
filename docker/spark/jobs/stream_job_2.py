@@ -64,7 +64,7 @@ def toxicity_score_udf(text_col: pd.Series) -> pd.Series:
     pipe = model_obj["pipeline"]
     iso = model_obj.get("isotonic", None)
 
-    # 清洗：避免 None
+    # 清洗
     x = text_col.fillna("").astype(str).values
 
     p = pipe.predict_proba(x)[:, 1]
@@ -76,7 +76,7 @@ def toxicity_score_udf(text_col: pd.Series) -> pd.Series:
     return p
 
 
-# 1) 读 Kafka
+# Kafka
 raw = (
     spark.readStream.format("kafka")
     .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP)
@@ -90,6 +90,7 @@ json_schema = (
     "event_time BIGINT, room_id STRING, user_id STRING, msg_id BIGINT, text STRING"
 )
 
+# 数据预处理
 df = (
     raw.select(F.from_json(F.col("value").cast("string"), json_schema).alias("j"))
     .select("j.*")
@@ -103,12 +104,13 @@ df = (
     .filter(F.col("event_time").isNotNull() & F.col("room_id").isNotNull())
 )
 
-# 2) 在线推理：toxicity_score + label
+# 机器学习计算文本毒性
+# toxicity_score + label
 scored = df.withColumn("toxicity_score", toxicity_score_udf(F.col("text"))).withColumn(
     "toxic_label", (F.col("toxicity_score") >= F.lit(0.5)).cast("int")
 )
 
-# 3) 10分钟窗口聚合（每房间：msg_cnt、toxic_cnt、toxic_ratio）
+# 10分钟窗口聚合（msg_cnt、toxic_cnt、toxic_ratio）
 agg10m = (
     scored.withWatermark("event_time", "20 seconds")
     .groupBy(F.window("event_time", "10 minutes").alias("w"), F.col("room_id"))
@@ -132,7 +134,7 @@ agg10m = (
     )
 )
 
-# 4) 10分钟窗口 topN 毒性文本
+# 10分钟窗口 topN 毒性文本
 topn10m = (
     scored.withWatermark("event_time", "10 seconds")
     .filter(F.col("toxic_label") == F.lit(1))
@@ -175,7 +177,7 @@ topn10m = (
 )
 
 
-# 5) foreachBatch 写 MySQL
+# foreachBatch 写 MySQL
 def write_to_mysql(batch_df, batch_id: int):
     batch_cnt = batch_df.count()
     if batch_cnt == 0:
@@ -227,11 +229,11 @@ def write_topn_to_mysql(batch_df, batch_id: int):
         .save()
     )
 
-
+#启动任务
 q_agg = (
     agg10m.writeStream.outputMode(
         "append"
-    )  # append 仅在窗口关闭后输出一次，避免重复写入
+    )
     .foreachBatch(write_to_mysql)
     .option("checkpointLocation", "/opt/spark-apps/checkpoints/job2/toxicity_10m")
     .trigger(processingTime="5 seconds")

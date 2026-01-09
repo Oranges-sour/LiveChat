@@ -29,7 +29,7 @@ def get_conn():
         autocommit=True,
     )
 
-
+# 读取模拟时间元信息
 def fetch_sim_meta() -> Optional[Tuple[datetime, float]]:
     sql = f"""
         SELECT real_start_time, speedup
@@ -49,7 +49,7 @@ def fetch_sim_meta() -> Optional[Tuple[datetime, float]]:
         return None
     return real_start, float(speedup)
 
-
+# 获得当前模拟时间
 def get_simulated_now() -> datetime:
     meta = fetch_sim_meta()
     if not meta:
@@ -58,7 +58,7 @@ def get_simulated_now() -> datetime:
     real_elapsed = datetime.now() - real_start
     return real_start + real_elapsed * speedup
 
-
+# 某个时间范围内，每个房间的毒性占比”，并按毒性占比排序取 TopN
 def fetch_latest_rooms(limit: int = 10, simulated_now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     if simulated_now is None:
         simulated_now = get_simulated_now()
@@ -79,7 +79,7 @@ def fetch_latest_rooms(limit: int = 10, simulated_now: Optional[datetime] = None
             cur.execute(sql, (start_time, limit))
             return cur.fetchall()
 
-
+# 获得一个房间的历史数据
 def fetch_room_series(room_id: str, limit: int = 50) -> List[Dict[str, Any]]:
     sql = f"""
         SELECT window_start, window_end, msg_cnt_10m, toxic_cnt_10m,
@@ -95,7 +95,7 @@ def fetch_room_series(room_id: str, limit: int = 50) -> List[Dict[str, Any]]:
             rows = cur.fetchall()
     return list(reversed(rows))
 
-
+# 获得所有房间号
 def fetch_rooms(limit: int = 50) -> List[str]:
     sql = f"""
         SELECT DISTINCT room_id
@@ -109,7 +109,7 @@ def fetch_rooms(limit: int = 50) -> List[str]:
             rows = cur.fetchall()
     return [r["room_id"] for r in rows]
 
-
+# 获得历史房间 topn 消息
 def fetch_latest_topn(
     room_id: str, limit: Optional[int] = None, offset: Optional[int] = None
 ) -> List[Dict[str, Any]]:

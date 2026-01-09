@@ -201,7 +201,7 @@ def main() -> None:
                     offset_ms = int(r.get("offset_ms") or 0)
                     segment_no = int(r.get("segment_no") or 0)
                     sim_start = stream_sim_start.get(stream_hash, sim_zero)
-
+                    # 计算加速时间
                     sim_start = stream_sim_start.get(stream_hash, sim_zero)
                     target_time = sim_start + (offset_ms / 1000.0 / speedup)
                     while True:
@@ -209,6 +209,7 @@ def main() -> None:
                         if now >= next_progress_log:
                             elapsed_s = (now - sim_zero) * speedup
                             print_flush(f"[producer] sim_elapsed_s={elapsed_s:.0f}")
+                            # 每600s模拟时间生成一下日志
                             next_progress_log += 600.0 / speedup
                         if now >= target_time:
                             break

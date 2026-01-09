@@ -42,7 +42,7 @@ logger = logging.getLogger("stream_job_1")
 
 spark = SparkSession.builder.appName("kafka-hello-stream").getOrCreate()
 spark.sparkContext.setLogLevel("WARN")
-
+# 获得kafka链接
 raw = (
     spark.readStream.format("kafka")
     .option("kafka.bootstrap.servers", KAFKA_BOOTSTRAP)
@@ -50,7 +50,7 @@ raw = (
     .option("startingOffsets", STARTING_OFFSETS)
     .load()
 )
-
+# 数据预处理
 df = (
     raw.select(F.from_json(F.col("value").cast("string"), json_schema).alias("j"))
     .select("j.*")
@@ -59,7 +59,7 @@ df = (
     .withColumn("text", F.col("text").cast("string"))
     .filter(F.col("event_ts").isNotNull() & F.col("room_id").isNotNull())
 )
-
+# 按窗口统计消息数量
 windowed = (
     df.withWatermark("event_ts", WATERMARK_DELAY)
     .groupBy(F.window(F.col("event_ts"), "10 minutes"), F.col("room_id"))
@@ -67,7 +67,7 @@ windowed = (
     .withColumnRenamed("count", "msg_cnt_10m")
 )
 
-
+# 写入sql 
 def write_to_mysql(batch_df, _):
     batch_cnt = batch_df.count()
     if batch_cnt == 0:
@@ -100,7 +100,7 @@ def write_to_mysql(batch_df, _):
     )
     logger.info("foreachBatch write done")
 
-
+# 运行任务
 q = (
     windowed.writeStream.foreachBatch(write_to_mysql)
     .outputMode("append")
